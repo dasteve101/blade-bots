@@ -73,6 +73,12 @@ function segSeg(p1, q1, p2, q2) {
   return [mad(p1, d1, s), mad(p2, d2, t)];
 }
 
+// Two lines: which way and how far b passes a, where along each, and their common normal.
+function crossing([a0, a1], [b0, b1]) {
+  const a = sub(a1, a0), b = sub(b1, b0), r = sub(b0, a0), c = cross(a, b), cc = Math.max(1e-8, dot(c, c)), l = Math.sqrt(cc);
+  return [dot(r, c) / l, dot(cross(r, b), c) / cc, dot(cross(r, a), c) / cc, mul(c, 1 / l)];
+}
+
 // frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down, 4 stab flags
 export const FRAME = 200, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194, STABS = 196;
 
@@ -117,6 +123,7 @@ export class Fight {
       start[r] = odd ? odd.t : this.free.map(([j, k]) => M.joints[j].def[k]);
     }
     this.cut = [0, 1].map(() => new Array(10).fill(0)); this.heads = [null, null]; this.sealed = false; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.foot = [[0, 0], [0, 0]];
+    this.side = [0, 0, 0, 0];                               // which side of each other each pair of blades is on
     this.target = start;
     this.power = [1, 1];
     this.t = 0;
@@ -159,16 +166,32 @@ export class Fight {
     const n = this.caps.length, A = [], B = [], out = [];
     for (let i = 0; i < n; i++) { A.push(this.capWorld(i, 0)); B.push(this.capWorld(i, 1)); }
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-      if (gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) continue;
+      if ((i < 2 && j < 2) || gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) continue;
       const [p, q] = segSeg(...A[i], ...B[j]), d = sub(p, q);
       out.push([Math.sqrt(dot(d, d)) - this.caps[i].rad - this.caps[j].rad, i, j]);
     }
-    return out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs);
+    const blades = [0, 1, 2, 3].map((k) => [0, k >> 1, k & 1]);  // these can meet from far away within a tick
+    return [...blades, ...out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs)];
+  }
+
+  // Did red blade i and blue blade j jump through each other, or are they still on the wrong
+  // side? Then where they met, on each, and the direction back. See _substep in sim.py.
+  passed(i, j, old, cur, gone) {
+    const k = i * 2 + j, [g0, s0, t0, c0] = crossing(old[0][i], old[1][j]), [g1, s1, t1, c1] = crossing(cur[0][i], cur[1][j]);
+    let side = this.side[k] || Math.sign(g0);
+    const was = side * g0;
+    if (dot(c0, c1) < 0) side = -side;
+    const now = side * g1, part = was > 0 ? clamp(was / Math.max(1e-9, was - now), 0, 1) : 1;
+    const sa = s0 + (s1 - s0) * part, sb = t0 + (t1 - t0) * part;
+    const through = now < 0 && sa > 0 && sa < 1 && sb > 0 && sb < 1 && !gone[0][this.caps[i].b] && !gone[1][this.caps[j].b];
+    this.side[k] = through ? side : Math.sign(g1);
+    const at = ([p, q], s) => mad(p, sub(q, p), s);
+    return through && [at(cur[0][i], sa), at(cur[1][j], sb), mul(c1, -side)];
   }
 
   substep(rot, pairs, gone, ev) {
     const { M, x, q, v, w, im } = this, H = M.h, n = x.length, up = [0, 0, 1];
-    const x0 = x.slice(), q0 = q.slice(), S = [], dth = [];
+    const x0 = x.slice(), q0 = q.slice(), S = [], dth = [], blades = () => [0, 1].map((r) => [0, 1].map((i) => this.capWorld(i, r))), old = blades();
     for (let i = 0; i < n; i++) {
       v[i] = [v[i][0], v[i][1], v[i][2] - M.grav * H];
       let wl = qrot(qconj(q[i]), w[i]);
@@ -182,17 +205,22 @@ export class Fight {
     }
 
     // robot-vs-robot contacts (Jacobi: gather first, then apply)
-    const hits = [], cnt = new Array(n).fill(0);
+    const hits = [], cnt = new Array(n).fill(0), cur = blades();
     for (const [, i, j] of pairs) {
-      const [pa, pb] = segSeg(...this.capWorld(i, 0), ...this.capWorld(j, 1));
+      const steel = i < 2 && j < 2, through = steel && this.passed(i, j, old, cur, gone);
+      if (steel && (gone[0][this.caps[i].b] || gone[1][this.caps[j].b])) continue;
+      let [pa, pb] = segSeg(...this.capWorld(i, 0), ...this.capWorld(j, 1));
       const A = this.caps[i], B = this.caps[j], a = A.b, b = B.b + this.NB;
-      const d = sub(pa, pb), dist = Math.sqrt(Math.max(1e-10, dot(d, d))), depth = A.rad + B.rad - dist;
+      const d = sub(pa, pb), dist = Math.sqrt(Math.max(1e-10, dot(d, d)));
+      let depth = A.rad + B.rad - dist, nrm = mul(d, 1 / dist);
+      if (through) { [pa, pb, nrm] = through; depth = A.rad + B.rad - dot(sub(pa, pb), nrm); }
       if (depth <= 0) continue;
       cnt[a]++; cnt[b]++;
-      const nrm = mul(d, 1 / dist), ra = sub(pa, x[a]), rb = sub(pb, x[b]);
+      const ra = sub(pa, x[a]), rb = sub(pb, x[b]);
       const rel = sub(add(v[a], cross(w[a], ra)), add(v[b], cross(w[b], rb))), speed = Math.sqrt(dot(rel, rel));
       const resp = (u) => { const ca = cross(ra, u), cb = cross(rb, u); return im[a] + im[b] + dot(ca, symMul(S[a], ca)) + dot(cb, symMul(S[b], cb)); };
-      const lam = Math.min(depth, 6 * H) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
+      // overlap is undone gently, but a blade is also stopped dead by another blade
+      const lam = Math.min(depth, 6 * H + (steel ? Math.max(0, -dot(rel, nrm) * H) : 0)) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
       const sl = Math.sqrt(Math.max(1e-12, dot(slip, slip))), td = mul(slip, 1 / sl);
       const lt = Math.min((sl * H) / resp(td), M.mu_body * lam);
       hits.push({ a, b, ra, rb, P: mad(mul(nrm, lam), td, -lt) });

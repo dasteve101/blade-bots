@@ -1,7 +1,7 @@
 """Physics sanity checks. Run: ./run.sh check   (add 'cpu' to avoid the GPU)"""
 import sys
 import torch
-from combat.sim import Sim, ACT, ARENA_R, GRAV, H, MASS, NB, TICK
+from combat.sim import Sim, crossing, qrot, ACT, ARENA_R, GRAV, H, MASS, NB, TICK
 
 dev = "cpu" if "cpu" in sys.argv else "cuda:0"
 torch.manual_seed(0)
@@ -209,6 +209,44 @@ def prize(how):
 edge, cut, none = prize("edge"), prize("cut"), prize("none")
 check("winning over the edge pays double", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and abs(edge[0] - cut[0] - 5) < 0.5 and abs(cut[0] - none[0] - 5) < 0.5,
       f"edge {edge[0] - none[0]:.2f}, cutting {cut[0] - none[0]:.2f}")
+
+# 13. blades stop each other however fast they meet: loose forearms flung at a guarding robot's blade
+n = 512
+torch.manual_seed(7)
+s = Sim(n, dev, compile=False)
+s.practice = s.odd_start = 0.0
+s.reset(torch.ones(n, dtype=torch.bool, device=dev), 0.0)
+s.cut[:] = 0
+R = lambda *k: torch.rand(*k, device=dev)
+hand, tip = (k[:, 0, 0] for k in s.blades())
+h0, t0 = s.ca[0, 0], s.cb[0, 0]
+unit = lambda k: k / k.norm(dim=-1, keepdim=True)
+da = unit(tip - hand)
+nrm = unit(torch.cross(da, torch.tensor([0, 0, 1.], device=dev).expand(n, 3), dim=-1))
+db, d0 = torch.cross(da, nrm, dim=-1), unit(t0 - h0).expand(n, 3)
+qb = unit(torch.cat((1 + (d0 * db).sum(-1, keepdim=True), torch.cross(d0, db, dim=-1)), -1))
+speed, on_a, on_b = 5 + 40 * R(n, 1), 0.1 + 0.6 * R(n, 1), 0.2 + 0.6 * R(n, 1)
+s.x[:, NB:] += 50
+s.x[:, NB + 3] = hand + on_a * (tip - hand) + nrm * (0.06 + 0.1 * R(n, 1)) - qrot(qb, h0 + on_b * (t0 - h0))
+s.q[:, NB + 3], s.v[:, NB + 3], s.w[:, NB:] = qb, -nrm * speed, 0
+# only the blue forearm flies free, its blade still sharp
+free = torch.ones(n, 18, 1, device=dev)
+free[:, 9:] = 0
+sub = s._sub
+s._sub = lambda x, q, v, w, ar, qt, att, mot, gon, pairs, pon, *k: sub(x, q, v, w, ar, qt, att * free, mot, gon, pairs, pon & (torch.arange(pon.shape[1], device=dev) == 0), *k)
+met, wrong = torch.zeros(n, dtype=torch.bool, device=dev), torch.zeros(n, dtype=torch.bool, device=dev)
+for i in range(7):
+    a0, a1, b0, b1 = (k[:, 0] for k in s._blade_pairs(s.x, s.q))
+    g, u, k, c = crossing(a0, a1, b0, b1)
+    if i == 0:
+        first, axis = g.sign(), c
+    inside = (u > 0) & (u < 1) & (k > 0) & (k < 1)
+    g = g * torch.where((c * axis).sum(-1) < 0, -1.0, 1.0)
+    axis = torch.where(((c * axis).sum(-1) < 0)[:, None], -c, c)
+    wrong = torch.where(inside, g * first < 0, wrong)
+    met |= s.tick(s.adef.expand(n, 2, ACT))["clash"] > 0
+check("blades never pass through each other", met.float().mean() > 0.98 and wrong.float().mean() < 0.02,
+      f"{met.float().mean():.0%} met at 5 to 45 m/s, {wrong.float().mean():.1%} ended on the wrong side")
 
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

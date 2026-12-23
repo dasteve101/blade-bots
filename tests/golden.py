@@ -20,7 +20,7 @@ brain = stack_fighters([(weights, 0), (weights, 1)], "cpu")
 for r, side in enumerate(("red", "blue")):
     (out / f"{side}.bin").write_bytes(brain_bytes(ck, r))
 cases = []
-snap = lambda: {k: getattr(s, k).tolist() for k in ("x", "q", "v", "w", "cut", "cool", "down", "foot", "target", "beaten", "sealed")}
+snap = lambda: {k: getattr(s, k).tolist() for k in ("x", "q", "v", "w", "cut", "cool", "down", "foot", "target", "beaten", "sealed", "side")}
 with torch.no_grad():
     for step in range(75):
         # trained fighters plus noise, so states include real clashes and stumbles
@@ -51,4 +51,21 @@ with torch.no_grad():
         mu = brain.act(o.transpose(0, 1), sample=False).transpose(0, 1)
         cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
                           dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
+    # staged clashes: robots flung at each other, one of them spinning, blades crossing at up to 50 m/s
+    for speed in (6.0, 12.0, 18.0, 24.0):
+        s.reset(torch.ones(N, dtype=torch.bool), 0.0)
+        for i in range(N):
+            hand, tip = s.blades()
+            a, b = (hand[i, 0, i % 2] + tip[i, 0, i % 2]) / 2, (hand[i, 1, i // 2 % 2] + tip[i, 1, i // 2 % 2]) / 2
+            way = torch.cross(tip[i, 0, i % 2] - hand[i, 0, i % 2], tip[i, 1, i // 2 % 2] - hand[i, 1, i // 2 % 2], dim=0) + 0.05 * torch.randn(3)
+            way = way / way.norm()
+            s.x[i, 10:] += a - b + way * (0.08 + 0.1 * torch.rand(1)) + 0.1 * torch.randn(3)
+            s.v[i, 10:], s.v[i, :10] = -way * speed, way * speed * (i % 3) / 2
+            s.w[i, 13 + 2 * (i // 2 % 2)] = 10 * torch.randn(3)
+        for part in range(2):                               # the second tick starts from remembered sides
+            before, tgt, o = snap(), s.adef.expand(N, 2, -1), env.obs()
+            ev = s.tick(tgt)
+            mu = brain.act(o.transpose(0, 1), sample=False).transpose(0, 1)
+            cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
+                              dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
 (out / "golden.json").write_text(json.dumps(dict(model=json.loads(model_json()), cases=cases)))

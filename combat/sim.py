@@ -28,7 +28,7 @@ CHUNK = 2           # the policy emits this many ticks of joint targets at once
 GRAV = 9.81
 MU_GROUND = 1.0
 MU_BODY = 0.3
-KPAIRS = 8          # robot-vs-robot contacts tracked per env
+KPAIRS = 8          # robot-vs-robot contacts tracked per env, besides the four pairs of blades
 SMOOTH = 0.35        # joint targets ease toward the command, so jitter is no weapon
 HIT_SPEED = 3.5     # m/s below which a blade does nothing
 # A stab lands within STAB_TIP of the point, moving mostly along the blade. It cuts
@@ -260,6 +260,15 @@ def take(t, idx):
     return torch.gather(t, 1, idx.unsqueeze(-1).expand(-1, -1, t.shape[-1]))
 
 
+def crossing(a0, a1, b0, b1):
+    """Two lines: which way and how far b passes a, where along each, and their common normal."""
+    a, b, r = a1 - a0, b1 - b0, b0 - a0
+    c = cross(a, b)
+    cc = dot(c, c).clamp_min(1e-8)
+    return ((dot(r, c) / cc.sqrt()).squeeze(-1), (dot(cross(r, b), c) / cc).squeeze(-1),
+            (dot(cross(r, a), c) / cc).squeeze(-1), c / cc.sqrt())
+
+
 # ---------------------------------------------------------------- simulator
 
 
@@ -307,6 +316,8 @@ class Sim:
         self.ca = (T([c[1] for c in _CAPS]) - com[cb]).unsqueeze(0)
         self.cb = (T([c[2] for c in _CAPS]) - com[cb]).unsqueeze(0)
         self.crad = T([c[3] for c in _CAPS])
+        i = torch.arange(NC, device=device) < 2
+        self.both_blades = (i[:, None] & i[None]).float()
         self.cdmg = T([c[4] for c in _CAPS])
         self.cpart = L(CAP_PART)
         self.mass = T(MASS)
@@ -334,6 +345,10 @@ class Sim:
         self.q[..., 0] = 1
         self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
         self.kick_cool = z(2)
+        # Which side of each other every red and blue blade are on (sign, 0 = not known yet).
+        # A fast blade can jump clean over another between two steps; this tells that it did.
+        self.side = z(4)
+        self.blade_a, self.blade_b = L([0, 0, 1, 1]), L([0, 1, 0, 1])
         self.small, self.arena = 0.0, torch.full((n,), ARENA_R, device=device)
         self.foot = z(2, 2)
         # get-up practice: which robots started part way through a move, and how far down
@@ -434,6 +449,7 @@ class Sim:
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
         self.kick_cool = torch.where(m, 0.0, self.kick_cool)
+        self.side = torch.where(m, 0.0, self.side)
         self.beaten = self.beaten & ~m
         self.sealed = self.sealed & ~mask
         # In training some robots start already maimed, to learn to cope with it.
@@ -467,7 +483,7 @@ class Sim:
         return a, b
 
     def _broadphase(self, x, q, capon):
-        """Pick the KPAIRS closest red/blue capsule pairs."""
+        """The four pairs of blades, then the KPAIRS closest other red/blue capsule pairs."""
         n = x.shape[0]
         a, b = self._caps_world(x, q)
         ex = lambda t: t[:, :NC, None].expand(n, NC, NC, 3)
@@ -475,9 +491,18 @@ class Sim:
         p, r = seg_seg(ex(a), ex(b), ey(a), ey(b))
         dist = (p - r).square().sum(-1).clamp_min(1e-12).sqrt() - self.crad[:, None] - self.crad[None]
         dist = dist + 100 * (1 - capon[:, 0, :, None] * capon[:, 1, None])
-        return dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices
+        dist = dist + 1000 * self.both_blades
+        blades = (self.blade_a * NC + self.blade_b).expand(n, 4)
+        return torch.cat((blades, dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices), 1)
 
-    def _substep(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick):
+    def _blade_pairs(self, x, q):
+        """Hands and tips of the red and blue blade in each of the four pairs."""
+        a, b = self.cbody[self.blade_a], self.cbody[self.blade_b] + NB
+        xa, xb, qa, qb = x[:, a], x[:, b], q[:, a], q[:, b]
+        return (xa + qrot(qa, self.ca[0][self.blade_a].expand_as(xa)), xa + qrot(qa, self.cb[0][self.blade_a].expand_as(xa)),
+                xb + qrot(qb, self.ca[0][self.blade_b].expand_as(xb)), xb + qrot(qb, self.cb[0][self.blade_b].expand_as(xb)))
+
+    def _substep(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side):
         """att, motor (n,18,1): joint attached, motor strength. gon, pon: usable contacts."""
         n = x.shape[0]
         # integrate
@@ -503,6 +528,25 @@ class Sim:
         dist = d.square().sum(-1, keepdim=True).clamp_min(1e-10).sqrt()
         nrm = d / dist
         depth = (self.crad[ia] + self.crad[ib]).unsqueeze(-1) - dist
+        # Blades that jumped through each other in this step, or are still on the wrong
+        # side: put the contact where they met, facing back the way they came.
+        A0, A1, B0, B1 = self._blade_pairs(x, q)
+        g0, s0, t0, c0 = crossing(*self._blade_pairs(x0, q0))
+        g1, s1, t1, c1 = crossing(A0, A1, B0, B1)
+        side = torch.where(side == 0, g0.sign(), side)
+        was = side * g0
+        side = side * torch.where(dot(c0, c1).squeeze(-1) < 0, -1.0, 1.0)     # the normal flips as they turn past parallel
+        now = side * g1
+        part = torch.where(was > 0, was / (was - now).clamp_min(1e-9), 1.0).clamp(0, 1)
+        sa, sb = s0 + (s1 - s0) * part, t0 + (t1 - t0) * part
+        through = (now < 0) & (sa > 0) & (sa < 1) & (sb > 0) & (sb < 1) & pon[:, :4]
+        t_ = through.unsqueeze(-1)
+        ma_, mb_ = A0 + sa.clamp(0, 1).unsqueeze(-1) * (A1 - A0), B0 + sb.clamp(0, 1).unsqueeze(-1) * (B1 - B0)
+        mn = -side.unsqueeze(-1) * c1
+        first = lambda new, old: torch.cat((torch.where(t_, new, old[:, :4]), old[:, 4:]), 1)
+        depth = first(2 * self.crad[0] - dot(ma_ - mb_, mn), depth)
+        pa, pb, nrm = first(ma_, pa), first(mb_, pb), first(mn, nrm)
+        side = torch.where(through, side, g1.sign())
         hit = (depth > 0) & pon.unsqueeze(-1)
         ra, rb = pa - Xa, pb - Xb
         va = take(v, ba) + cross(take(w, ba), ra)
@@ -514,7 +558,10 @@ class Sim:
         def resp(dirn):
             ca_, cb_ = cross(ra, dirn), cross(rb, dirn)
             return ma + mb + dot(ca_, sym_mul(Sa, ca_)) + dot(cb_, sym_mul(Sb, cb_))
-        lam = torch.where(hit, depth.clamp(max=6 * H), 0.0) / resp(nrm)
+        # overlap is undone gently, but a blade is also stopped dead by another blade
+        closing = (-dot(rel, nrm)[:, :4] * H).clamp_min(0)
+        most = 6 * H + torch.cat((closing, torch.zeros_like(depth[:, 4:])), 1)
+        lam = torch.where(hit, torch.minimum(depth, most), 0.0) / resp(nrm)
         slip = rel - dot(rel, nrm) * nrm
         sl = slip.square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
         tdir = slip / sl
@@ -624,7 +671,7 @@ class Sim:
 
         v = ((x - x0) / H).clamp(-25, 25) * 0.9998
         w = (qvec2(qmul(q, qconj(q0))) / H).clamp(-45, 45) * 0.9995
-        return x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, foot
+        return x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, side, foot
 
     def tick(self, target):
         """Advance 1/60 s with joint targets (n,2,19). Returns per-tick events."""
@@ -650,12 +697,12 @@ class Sim:
         bestp = torch.zeros(n, 4, 3, device=self.device)
         bestc, bests = torch.zeros(n, 4, dtype=torch.long, device=self.device), torch.zeros(n, 4, device=self.device)
         clash, clashp = torch.zeros(n, 1, device=self.device), torch.zeros(n, 3, device=self.device)
-        foot, kick = 0, torch.zeros(n, 2, device=self.device)
+        foot, kick, side = 0, torch.zeros(n, 2, device=self.device), self.side
         for _ in range(SUBSTEPS):
-            x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, f = self._sub(
-                x, q, v, w, self.arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick)
+            x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, side, f = self._sub(
+                x, q, v, w, self.arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side)
             foot = foot + f
-        self.x, self.q, self.v, self.w = x, q, v, w
+        self.x, self.q, self.v, self.w, self.side = x, q, v, w, side
         self.foot = (foot > 0).float() * (1 - gone[..., [7, 9]])
 
         best = best.view(n, 2, 2)
