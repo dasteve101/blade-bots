@@ -19,6 +19,7 @@ import torch
 from . import sim as S
 from .env import OBS_DIM, ACT_DIM
 from .policy import EXTRA, HIDDEN, grow
+from .train import milestone
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs"
@@ -80,7 +81,7 @@ def main():
     if a.run not in st["runs"]:
         raise SystemExit(f"no trained run called {a.run!r}")
     r = st["runs"] = {a.run: st["runs"][a.run]}
-    c = r[a.run]["ckpts"]
+    c = [x for x in r[a.run]["ckpts"] if milestone(int(x.split("_")[1]))]      # not a snapshot about to be moved
     old = ROOT / "dist" / "data" / "state.json"
     if a.add and old.exists():
         have = json.loads(old.read_text())["runs"].get(a.run, {}).get("ckpts", [])
