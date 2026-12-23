@@ -114,47 +114,62 @@ export function buildWorld(R, renderer) {
   const flash = new THREE.PointLight(0xffb050, 0, 9, 1.4);
   scene.add(flash);
 
-  const disc = new THREE.CircleGeometry(R, 96);
-  const p = disc.attributes.position, uv = disc.attributes.uv;
-  for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 3, p.getY(i) / 3);
-  const floor = new THREE.Mesh(disc, new THREE.MeshStandardMaterial({ ...floorTexture(), bumpScale: 2.2, metalness: 0.25 }));
-  floor.receiveShadow = true;
-  scene.add(floor);
+  const steel = new THREE.MeshStandardMaterial({ ...floorTexture(), bumpScale: 2.2, metalness: 0.25 });
+  const hz = hazard(), stripes = new THREE.MeshStandardMaterial({ ...hz, bumpScale: 1, metalness: 0.2 });
+  const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.36, 0.06).multiplyScalar(2.6) });
+  const rk = rock(), stone = new THREE.MeshStandardMaterial({ ...rk, bumpScale: 5, emissive: 0xffffff, emissiveIntensity: 1.6, side: THREE.DoubleSide });
+  let built = null;
+  // The disc, r metres in radius. Everything on it keeps its size, there is just less of it.
+  const setDisc = (r) => {
+    if (built?.r === r) return;
+    if (built) { scene.remove(built.group); built.group.traverse((m) => m.geometry?.dispose()); }
+    const group = new THREE.Group(), share = r / R;
+    built = { r, group };
+    scene.add(group);
 
-  const hz = hazard(); for (const t of Object.values(hz)) t.repeat.set(40, 1);
-  const ring = new THREE.RingGeometry(R - 0.32, R, 96, 1);
-  const rp = ring.attributes.position, ruv = ring.attributes.uv;
-  for (let i = 0; i < rp.count; i++) ruv.setXY(i, (i % 97) / 96, i >= rp.count / 2 ? 1 : 0);
-  const rim = new THREE.Mesh(ring, new THREE.MeshStandardMaterial({ ...hz, bumpScale: 1, metalness: 0.2 }));
-  rim.position.z = 0.004;
-  rim.receiveShadow = true;
-  scene.add(rim);
-  // warning lamps around the edge
-  const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.2, 0.05), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.36, 0.06).multiplyScalar(2.6) }), 32), put = new THREE.Object3D();
-  for (let i = 0; i < 32; i++) {
-    const a = ((i + 0.5) / 32) * 2 * Math.PI;
-    put.position.set(Math.cos(a) * (R - 0.02), Math.sin(a) * (R - 0.02), 0.0); put.rotation.z = a; put.updateMatrix();
-    lamps.setMatrixAt(i, put.matrix);
-  }
-  scene.add(lamps);
+    const disc = new THREE.CircleGeometry(r, 96);
+    const p = disc.attributes.position, uv = disc.attributes.uv;
+    for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 3, p.getY(i) / 3);
+    const floor = new THREE.Mesh(disc, steel);
+    floor.receiveShadow = true;
+    group.add(floor);
 
-  const rk = rock(); for (const t of Object.values(rk)) t.repeat.set(9, 1);
-  const under = new THREE.Mesh(new THREE.CylinderGeometry(R, R * 0.4, 4, 64, 6, true),
-    new THREE.MeshStandardMaterial({ ...rk, bumpScale: 5, emissive: 0xffffff, emissiveIntensity: 1.6, side: THREE.DoubleSide }));
-  const up = under.geometry.attributes.position;
-  for (let i = 0; i < up.count; i++) if (Math.abs(up.getY(i)) < 1.9) {   // rough, but the seam must still meet
-    const a = Math.atan2(up.getZ(i), up.getX(i)), k = 1 + 0.07 * Math.sin(a * 7 + up.getY(i) * 3) + 0.05 * Math.sin(a * 13 - up.getY(i) * 5);
-    up.setX(i, up.getX(i) * k); up.setZ(i, up.getZ(i) * k);
-  }
-  under.geometry.computeVertexNormals();
-  under.rotation.x = Math.PI / 2;
-  under.position.z = -2;
-  scene.add(under);
-  const base = new THREE.Mesh(new THREE.CircleGeometry(R * 0.4, 64), under.material);
-  const bp = base.geometry.attributes.position, buv = base.geometry.attributes.uv;
-  for (let i = 0; i < bp.count; i++) buv.setXY(i, bp.getX(i) / 5 / 9, bp.getY(i) / 5);   // undo the 9 repeats around the side
-  base.position.z = -4;
-  scene.add(base);
+    for (const t of Object.values(hz)) t.repeat.set(Math.round(40 * share), 1);
+    const ring = new THREE.RingGeometry(r - 0.32, r, 96, 1);
+    const rp = ring.attributes.position, ruv = ring.attributes.uv;
+    for (let i = 0; i < rp.count; i++) ruv.setXY(i, (i % 97) / 96, i >= rp.count / 2 ? 1 : 0);
+    const rim = new THREE.Mesh(ring, stripes);
+    rim.position.z = 0.004;
+    rim.receiveShadow = true;
+    group.add(rim);
+    // warning lamps around the edge
+    const n = Math.round(32 * share), lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.2, 0.05), glow, n), put = new THREE.Object3D();
+    for (let i = 0; i < n; i++) {
+      const a = ((i + 0.5) / n) * 2 * Math.PI;
+      put.position.set(Math.cos(a) * (r - 0.02), Math.sin(a) * (r - 0.02), 0.0); put.rotation.z = a; put.updateMatrix();
+      lamps.setMatrixAt(i, put.matrix);
+    }
+    group.add(lamps);
+
+    const around = Math.max(2, Math.round(9 * share));
+    for (const t of Object.values(rk)) t.repeat.set(around, 1);
+    const under = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.4, 4, 64, 6, true), stone);
+    const up = under.geometry.attributes.position;
+    for (let i = 0; i < up.count; i++) if (Math.abs(up.getY(i)) < 1.9) {   // rough, but the seam must still meet
+      const a = Math.atan2(up.getZ(i), up.getX(i)), k = 1 + 0.07 * Math.sin(a * 7 + up.getY(i) * 3) + 0.05 * Math.sin(a * 13 - up.getY(i) * 5);
+      up.setX(i, up.getX(i) * k); up.setZ(i, up.getZ(i) * k);
+    }
+    under.geometry.computeVertexNormals();
+    under.rotation.x = Math.PI / 2;
+    under.position.z = -2;
+    group.add(under);
+    const base = new THREE.Mesh(new THREE.CircleGeometry(r * 0.4, 64), stone);
+    const bp = base.geometry.attributes.position, buv = base.geometry.attributes.uv;
+    for (let i = 0; i < bp.count; i++) buv.setXY(i, bp.getX(i) / 5 / around, bp.getY(i) / 5);   // undo the repeats around the side
+    base.position.z = -4;
+    group.add(base);
+  };
+  setDisc(R);
 
   // the void: slow red and violet clouds, a fire far below, and stars
   const sky = new THREE.Group();
@@ -189,7 +204,7 @@ export function buildWorld(R, renderer) {
   sg.setAttribute("color", new THREE.BufferAttribute(col, 3));
   sky.add(new THREE.Points(sg, new THREE.PointsMaterial({ size: 1.5, sizeAttenuation: false, vertexColors: true, depthWrite: false })));
   scene.add(sky);
-  return { scene, flash, sky };
+  return { scene, flash, sky, setDisc };
 }
 
 // ---- robots -------------------------------------------------------------------

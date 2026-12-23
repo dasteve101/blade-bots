@@ -83,10 +83,11 @@ function crossing([a0, a1], [b0, b1]) {
 export const FRAME = 204, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194, STABS = 196, TAPS = 200;
 
 export class Fight {
-  // facing: which robots always start roughly facing the other; the rest may start facing any way
-  constructor(M, facing = [false, false]) {
+  // facing: which robots always start roughly facing the other; the rest may start facing any way. arena: the disc's radius
+  constructor(M, facing = [false, false], arena = M.arena) {
     this.M = M;
     this.facing = facing;
+    this.arena = arena;
     this.NB = M.com.length;
     const both = (a) => [...a, ...a];
     this.im = both(M.mass.map((m) => 1 / m));
@@ -109,8 +110,8 @@ export class Fight {
 
   reset(noise = 0.6) {
     const M = this.M, R = Math.random, gauss = () => Math.sqrt(-2 * Math.log(1 - R())) * Math.cos(6.28318 * R());
-    const gap = 3.5 + 2 * R(), ang = R() * 2 * Math.PI;
-    const rad = (M.arena - 0.8 - gap / 2) * Math.sqrt(R()) * noise, th = R() * 2 * Math.PI;
+    const gap = Math.min(3.5 + 2 * R(), 2 * (this.arena - 0.9)), ang = R() * 2 * Math.PI;
+    const rad = (this.arena - 0.8 - gap / 2) * Math.sqrt(R()) * noise, th = R() * 2 * Math.PI;
     const start = [], turned = R() < M.turned;
     for (let r = 0; r < 2; r++) {
       const s = r ? 1 : -1, yaw = turned && !this.facing[r] ? R() * 2 * Math.PI : ang + r * Math.PI + noise * 0.5 * gauss(), qy = [Math.cos(yaw / 2), 0, 0, Math.sin(yaw / 2)];
@@ -177,7 +178,7 @@ export class Fight {
     return this.ground.slice(r * ng + 8, (r + 1) * ng - this.M.loose.length).some((g) => {
       if (gone[g.b % this.NB]) return false;
       const p = add(this.x[g.b], qrot(this.q[g.b], g.p));
-      return p[2] - g.rad < 0.03 && p[2] > -0.25 && p[0] * p[0] + p[1] * p[1] < this.M.arena * this.M.arena;
+      return p[2] - g.rad < 0.03 && p[2] > -0.25 && p[0] * p[0] + p[1] * p[1] < this.arena * this.arena;
     });
   }
 
@@ -281,7 +282,7 @@ export class Fight {
       const rob = gi >= ng ? 1 : 0, k = gi % ng, loose = k - (ng - M.loose.length);
       if (loose >= 0 && !gone[rob][M.loose[loose]]) return;
       const b = g.b, arm = qrot(q[b], g.p), p = add(x[b], arm), depth = g.rad - p[2];
-      if (depth <= 0 || p[0] * p[0] + p[1] * p[1] >= M.arena * M.arena || p[2] <= -0.25) return;
+      if (depth <= 0 || p[0] * p[0] + p[1] * p[1] >= this.arena * this.arena || p[2] <= -0.25) return;
       gc[b]++;
       if (k < 8) ev.foot[rob][k >> 2] = 1;
       const r = [arm[0], arm[1], arm[2] - g.rad], rn = cross(r, up);
@@ -427,7 +428,7 @@ export class Fight {
     const T = this.M.tick, r = 0.11;
     h.v[2] -= this.M.grav * T;
     h.x = mad(h.x, h.v, T); h.q = qapply(h.q, mul(h.w, T));
-    if (h.x[2] < r && h.x[2] > -0.3 && Math.hypot(h.x[0], h.x[1]) < this.M.arena) {
+    if (h.x[2] < r && h.x[2] > -0.3 && Math.hypot(h.x[0], h.x[1]) < this.arena) {
       h.x[2] = r;
       h.v = [h.v[0] * 0.93, h.v[1] * 0.93, h.v[2] < -0.6 ? -0.42 * h.v[2] : 0];
       h.w = [-h.v[1] / r, h.v[0] / r, h.w[2] * 0.9];         // roll along the floor
@@ -447,7 +448,7 @@ export class Fight {
     const vec = (p) => [c * p[0] + s * p[1], -s * p[0] + c * p[1], p[2]], loc = (p) => vec(sub(p, org));
     const put = (p, k = 1, lim = 1e9) => { for (const e of p) o.push(clamp(e * k, -lim, lim)); };
     const each = (fn) => { for (let b = 0; b < NB; b++) fn(b); };
-    const edge = (r) => clamp(M.arena - Math.sqrt(Math.max(1e-8, X(r, 0)[0] ** 2 + X(r, 0)[1] ** 2)), -1, 2);
+    const edge = (r) => clamp(this.arena - Math.sqrt(Math.max(1e-8, X(r, 0)[0] ** 2 + X(r, 0)[1] ** 2)), -1, 2);
     const blade = (r, i, end) => this.capWorld(i, r)[end];
     // severed parts vanish from view
     const gone = [this.gone(0), this.gone(1)], has = (r, b, p) => (gone[r][b] ? [0, 0, 0] : p);

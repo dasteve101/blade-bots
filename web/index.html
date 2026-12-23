@@ -18,6 +18,8 @@
   .panel[hidden], .panel [hidden] { display: none !important; }
   .panel h1 { margin: 0 0 10px; font-size: 16px; letter-spacing: 1px; color: #e8a030; }
   .panel label { display: grid; grid-template-columns: 60px 1fr; align-items: center; margin: 6px 0; }
+  .panel #ringRow { grid-template-columns: 60px 1fr 104px; gap: 0 8px; }
+  .panel #ringRow input { width: 100%; min-width: 0; accent-color: #ff9a30; }
   .panel .check { grid-template-columns: 24px 1fr; }
   .panel select, .panel button { font: inherit; color: #f0e4d0; background: #33291f; border: 2px solid #6b5a48; padding: 4px 6px; }
   .panel button { width: 100%; margin-top: 8px; cursor: pointer; }
@@ -55,6 +57,7 @@
   <label><span class="red">Red</span> <select id="red"></select></label>
   <label><span class="blue">Blue</span> <select id="blue"></select></label>
   <label id="startRow" hidden>Start <select id="start"><option value="whole">Whole</option><option value="oneleg">One leg each</option></select></label>
+  <label id="ringRow" hidden>Ring <input type="range" id="ring"> <span id="ringSize"></span></label>
   <label class="check"><input type="checkbox" id="gpu" checked> Run brains on WebGPU</label>
   <button id="go">Start this fight</button>
   <canvas id="chart" width="588" height="220"></canvas>
