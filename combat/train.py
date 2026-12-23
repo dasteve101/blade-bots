@@ -101,6 +101,10 @@ def main():
     # The last quarter of envs face frozen snapshots: G groups, alternating side.
     G = 8
     ng = N // 4 // G
+    if it0 == 0:                                        # keep the untouched random brain as generation 0
+        o = env.obs().transpose(0, 1)
+        brains.update_norm(o if P == 2 else o.flatten(0, 1).unsqueeze(0))
+        save(out / "ckpt_000000.pt", brains, None, dict(iter=0, steps=0, lr=lr, lesson=1, assist=assist, rivals=P == 2))
     pool = sorted(out.glob("ckpt_*.pt"))
     frozen = None
     start = N - G * ng
