@@ -15,7 +15,7 @@
           max-height: calc(100% - 48px); overflow-y: auto; z-index: 2; color: #d8c8b0;
           background: #1a1410f2; border: 3px solid; border-color: #6b5a48 #2c231b #2c231b #6b5a48;
           font: 13px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; }
-  .panel[hidden] { display: none; }
+  .panel[hidden], .panel [hidden] { display: none !important; }
   .panel h1 { margin: 0 0 10px; font-size: 16px; letter-spacing: 1px; color: #e8a030; }
   .panel label { display: grid; grid-template-columns: 60px 1fr; align-items: center; margin: 6px 0; }
   .panel .check { grid-template-columns: 24px 1fr; }
@@ -54,6 +54,7 @@
   <label>Run <select id="run"></select></label>
   <label><span class="red">Red</span> <select id="red"></select></label>
   <label><span class="blue">Blue</span> <select id="blue"></select></label>
+  <label id="startRow" hidden>Start <select id="start"><option value="whole">Whole</option><option value="oneleg">One leg each</option></select></label>
   <label class="check"><input type="checkbox" id="gpu" checked> Run brains on WebGPU</label>
   <button id="go">Start this fight</button>
   <canvas id="chart" width="588" height="220"></canvas>

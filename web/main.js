@@ -86,7 +86,7 @@ function clang(pos, power, metal) {
 
 // ---- fight engine: physics and brains run here, a little ahead of playback --------
 const RULES = { seconds: 60, down: M.down_seconds, aftermath: 200 };
-const pick = { run: null, red: "latest", blue: "latest", gpu: true };
+const pick = { run: null, red: "latest", blue: "latest", gpu: true, start: "whole" };
 let frames = [], head = 0, done = 0, over = false, result = null;
 let paused = false, speed = 1, names = ["", ""], notice = "LOADING", clashCool = 0, backend = "", session = 0;
 const score = { red: 0, blue: 0 };
@@ -112,7 +112,10 @@ async function newFight() {
   try {
     if (pick.red === "latest" || pick.blue === "latest") await loadState();
     const weights = await Promise.all([loadBrain("red"), loadBrain("blue")]);
-    const fight = new Fight(M), see = () => [fight.observe(0), fight.observe(1)];
+    const fight = new Fight(M);
+    // as in some training fights: each has lost a leg, left or right, at the hip or the knee
+    if (pick.start === "oneleg") for (const c of fight.cut) c[6 + Math.floor(Math.random() * 4)] = 1;
+    const see = () => [fight.observe(0), fight.observe(1)];
     const made = await makeBrains(M.layers, weights, see(), pick.gpu);
     brains = made.brains;
     if (!live()) return;
@@ -327,6 +330,7 @@ async function loadState() {
   if (!pick.run || !runs[pick.run]) pick.run = runs[s.default] ? s.default : list[0] ?? s.default;
   fill($("run"), list.map((r) => [r, r]), pick.run);
   const c = (runs[pick.run]?.ckpts ?? []).slice().reverse().map((n) => [n, "Generation " + Number(n.slice(5))]);
+  $("startRow").hidden = runs[pick.run]?.latest === false;       // only for watching training at home
   const extra = runs[pick.run]?.latest === false ? [] : [[CROUCHER, "Croucher (scripted)"]];      // a training partner, not in the published copy
   for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], ...extra, ...c], pick[k]);
   chart(runs[pick.run]?.metrics ?? []);
@@ -339,6 +343,7 @@ function fill(sel, opts, value) {
 }
 $("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; $("run").blur(); score.red = score.blue = 0; newFight(); };
 for (const k of ["red", "blue"]) $(k).onchange = () => { pick[k] = $(k).value; $(k).blur(); score.red = score.blue = 0; newFight(); };
+$("start").onchange = () => { pick.start = $("start").value; $("start").blur(); score.red = score.blue = 0; newFight(); };
 $("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
 $("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
 function toggleInfo() {
