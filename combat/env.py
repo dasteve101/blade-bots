@@ -212,7 +212,8 @@ class FightEnv:
         return reward, end, info
 
     def taste(self, X, V, W, dirn, kick, stabs):
-        """Extra pay that makes a specialist to spar against: for landing its move and for every real try. Big enough to compete with winning, or the old habits stay."""
+        """Extra pay that makes a specialist to spar against: for landing its move, and for real tries. Pay tries well
+        at first to break old habits, then little, or it threatens for ever and never finishes a fight."""
         s = self.sim
         length = lambda v: v.square().sum(-1).clamp_min(1e-8).sqrt()
         if self.style == "kick":
@@ -229,7 +230,7 @@ class FightEnv:
         gap = length(aim)
         true = ((aim * line[:, :, :, None]).sum(-1) / gap.clamp_min(0.05) - 0.3).clamp(0, 0.6) / 0.6      # pointing at it
         good = (true * ((1.4 - gap) / 0.9).clamp(0, 1)).amax(-1)                    # both count more the closer to right
-        return 5.0 * stabs + 0.3 * ((speed - 0.5).clamp(0, 5) * good * (1 - s.gone()[..., fore])).sum(-1)
+        return 10.0 * stabs + 0.05 * ((speed - 0.5).clamp(0, 5) * good * (1 - s.gone()[..., fore])).sum(-1)
 
     def reset(self, mask):
         self.sim.reset(mask, self.noise)
