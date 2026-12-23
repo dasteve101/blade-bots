@@ -73,8 +73,8 @@ function segSeg(p1, q1, p2, q2) {
   return [mad(p1, d1, s), mad(p2, d2, t)];
 }
 
-// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash
-export const FRAME = 194, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190;
+// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down
+export const FRAME = 196, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194;
 
 export class Fight {
   constructor(M) {
@@ -102,21 +102,38 @@ export class Fight {
     const M = this.M, R = Math.random, gauss = () => Math.sqrt(-2 * Math.log(1 - R())) * Math.cos(6.28318 * R());
     const gap = 3.5 + 2 * R(), ang = R() * 2 * Math.PI;
     const rad = (M.arena - 0.8 - gap / 2) * Math.sqrt(R()) * noise, th = R() * 2 * Math.PI;
+    const start = [];
     for (let r = 0; r < 2; r++) {
       const s = r ? 1 : -1, yaw = ang + r * Math.PI + noise * 0.5 * gauss(), qy = [Math.cos(yaw / 2), 0, 0, Math.sin(yaw / 2)];
       const at = [rad * Math.cos(th) + (s * Math.cos(ang) * gap) / 2, rad * Math.sin(th) + (s * Math.sin(ang) * gap) / 2, 0];
+      const odd = R() < M.odd_show ? this.oddPose() : null;
       const kick = [0, 0, 0].map(() => gauss() * 0.25 * noise);
       for (let b = 0; b < this.NB; b++) {
         const i = r * this.NB + b;
-        this.x[i] = add(qrot(qy, M.stand_x[b]), at);
-        this.q[i] = qmul(qy, M.stand_q[b]);
+        this.x[i] = add(qrot(qy, odd ? odd.x[b] : M.stand_x[b]), at);
+        this.q[i] = qmul(qy, odd ? odd.q[b] : M.stand_q[b]);
         this.v[i] = kick.slice(); this.w[i] = [0, 0, 0];
       }
+      start[r] = odd ? odd.t : this.free.map(([j, k]) => M.joints[j].def[k]);
     }
     this.cut = [0, 1].map(() => new Array(10).fill(0)); this.heads = [null, null]; this.sealed = false; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.foot = [[0, 0], [0, 0]];
-    this.target = [0, 1].map(() => this.free.map(([j, k]) => M.joints[j].def[k]));
+    this.target = start;
     this.power = [1, 1];
     this.t = 0;
+  }
+
+  // Tilted, twisted or lying down, just touching the floor (same recipe as training).
+  oddPose() {
+    const M = this.M, R = Math.random, loose = R(), t = this.actionToTarget(this.free.map(() => (R() * 2 - 1) * loose));
+    const rot = M.joints.map(() => [0, 0, 0]), a = R() * 2 * Math.PI, tilt = R() * Math.PI;
+    this.free.forEach(([j, k], i) => (rot[j][k] = t[i]));
+    const x = [[0, 0, 0]], q = [qexp([Math.cos(a) * tilt, Math.sin(a) * tilt, 0])];
+    M.joints.forEach((J, j) => {
+      q[J.child] = qmul(q[J.parent], qexp(rot[j]));
+      x[J.child] = sub(add(x[J.parent], qrot(q[J.parent], sub(J.anchor, M.com[J.parent]))), qrot(q[J.child], sub(J.anchor, M.com[J.child])));
+    });
+    const low = Math.min(...this.ground.slice(0, M.ground.length - M.loose.length).map((g) => add(x[g.b], qrot(q[g.b], g.p))[2] - g.rad));
+    return { x: x.map((p) => [p[0], p[1], p[2] + 0.02 - low]), q, t };
   }
 
   actionToTarget(a) {
@@ -291,8 +308,8 @@ export class Fight {
     });
     this.heads.forEach((h) => h && this.moveHead(h));
     for (let r = 0; r < 2; r++) {
-      const o = r * this.NB, low = this.x[o][2] < 0.5 || this.x[o + 1][2] < 0.75 || this.head(r)[2] < 0.9;
-      this.down[r] = low ? this.down[r] + T : 0;
+      const o = r * this.NB, risen = this.head(r)[2] > 1.35 && this.x[o][2] > 0.75, low = this.x[o][2] < 0.5 || this.x[o + 1][2] < 0.75 || this.head(r)[2] < 0.9;
+      this.down[r] = low ? this.down[r] + T : risen ? 0 : this.down[r];
     }
     return { dmg, severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
   }
@@ -319,7 +336,9 @@ export class Fight {
   observe(me) {
     const { M, NB } = this, you = 1 - me, o = [], X = (r, b) => this.x[r * NB + b], Q = (r, b) => this.q[r * NB + b];
     const forward = (r) => qrot(Q(r, 0), [1, 0, 0]);
-    const f = forward(me), l = Math.sqrt(Math.max(1e-6, f[0] * f[0] + f[1] * f[1])), c = f[0] / l, s = f[1] / l;
+    // heading that also works lying down, see env.py
+    const f = forward(me), side = qrot(Q(me, 0), [0, 1, 0]), hx = f[0] + side[1], hy = f[1] - side[0];
+    const l = Math.sqrt(Math.max(1e-6, hx * hx + hy * hy)), c = hx / l, s = hy / l;
     const org = [X(me, 0)[0], X(me, 0)[1], 0];
     const vec = (p) => [c * p[0] + s * p[1], -s * p[0] + c * p[1], p[2]], loc = (p) => vec(sub(p, org));
     const put = (p, k = 1, lim = 1e9) => { for (const e of p) o.push(clamp(e * k, -lim, lim)); };
@@ -371,6 +390,7 @@ export class Fight {
     }
     ev.dmg.forEach((d, s) => f.set([d, ...ev.pos[s]], HITS + s * 4));
     f.set([ev.clash, ...ev.clashPos], CLASH);
+    f.set(this.down, DOWN);
     return f;
   }
 }
