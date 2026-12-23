@@ -14,9 +14,10 @@ from pathlib import Path
 
 import torch
 
-from .env import FightEnv, OBS_DIM, ACT_DIM, REASONS
+from .env import DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import Brains, actor_params, stack_fighters, grow, grow_opt
-from .sim import SMALL_SHARE
+from .scripted import Croucher
+from .sim import DOWN_TRAIN, SMALL_SHARE, TILTED
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
 
@@ -57,6 +58,7 @@ def main():
     ap.add_argument("--run", default="main")
     ap.add_argument("--envs", type=int, default=4096)
     ap.add_argument("--opponents", type=int, default=8, help="how many past fighters to face at a time")
+    ap.add_argument("--scripted", type=int, default=0, help="how many of those places the scripted croucher has")
     ap.add_argument("--style", choices=("stab", "kick"), help="raise a specialist to spar against")
     ap.add_argument("--horizon", type=int, default=24)
     ap.add_argument("--epochs", type=int, default=4)
@@ -113,7 +115,7 @@ def main():
     print(f"{P} brain(s), {actor_params(brains.state_dict())/1e3:.0f}k actor parameters each", flush=True)
 
     N, T = a.envs, a.horizon
-    env = FightEnv(N, dev)
+    env = FightEnv(N, dev, down_limit=DOWN_TRAIN)
     env.style = a.style
     moves = Path("runs/getup_moves.pt")
     if moves.exists():
@@ -127,6 +129,7 @@ def main():
         env.down_limit, env.sim.odd_start, env.sim.practice = full_rules if n == 3 else (FIRST_FALL, 0.0, 0.0)
         env.poise = 0.12 if n == 1 else 0.0
         env.sim.small = SMALL_SHARE if n == 3 else 0.0
+        env.sim.tilted = TILTED if n == 3 else 0.0
     set_lesson(lesson)
     env.sim.reach = reach
     falls, cuts = 1.0, 0.0                              # running share of fights lost by falling, parts cut per fight
@@ -145,14 +148,20 @@ def main():
     rows = torch.arange(start, N, device=dev).view(G, ng)
     side = torch.arange(G, device=dev) % 2
     learn = torch.ones(N, 2, device=dev)
+    # The croucher keeps the first places for good, one red and one blue by turns, so no fight changes hands half way.
+    ns = a.scripted
+    croucher = Croucher(env.sim) if ns else None
+    for g in range(ns):
+        env.sim.steady[rows[g], g % 2] = True
 
     def draw_opponents():
         # every saved generation is as likely as any other, from the untrained first to the newest
         # specialists, if there are any, always get one place each
         fixed = sorted((out / "specialists").glob("*.pt"))[:G // 2]
-        k = G - len(fixed)
+        k = G - ns - len(fixed)
         who = fixed + (random.sample(pool, k) if len(pool) >= k else random.choices(pool, k=k))
         random.shuffle(who)                                 # the place decides whether it plays red or blue
+        who = who[:1] * ns + who                            # any brain will do where the croucher plays
         picks = [(torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2) for g, f in enumerate(who)]
         return stack_fighters(picks, dev)
 
@@ -180,7 +189,7 @@ def main():
                     learn[rows[g], g % 2] = 0
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
-            stat = torch.zeros(25, device=dev)
+            stat = torch.zeros(27, device=dev)
             with torch.no_grad():
                 for t in range(T):
                     o = env.obs()
@@ -196,7 +205,10 @@ def main():
                     ea = unpack(act).clone()
                     if frozen is not None:
                         fo = o[rows, side[:, None].expand(G, ng)]
-                        ea[rows, side[:, None].expand(G, ng)] = frozen.act(fo, sample=False)
+                        fa = frozen.act(fo, sample=False)
+                        if ns:
+                            fa[:ns] = croucher.act(fo[:ns], env.t[rows[:ns]] * DT)
+                        ea[rows, side[:, None].expand(G, ng)] = fa
                     buf["live"][t] = pack((~env.sim.beaten).float())   # a beaten robot has nothing to learn
                     r, end, info = env.step(ea)
                     d = info["decided"]
@@ -213,9 +225,11 @@ def main():
                     fd = d[rows]
                     fw = info["won"][rows]
                     s_ = side[:, None].expand(G, ng)
-                    stat[5] += fd.sum()
-                    stat[6] += (fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1)).sum()
-                    stat[7] += (fd & fw.gather(-1, s_[..., None]).squeeze(-1)).sum()
+                    good, bad = fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1), fd & fw.gather(-1, s_[..., None]).squeeze(-1)
+                    stat[6] += good[ns:].sum()
+                    stat[7] += bad[ns:].sum()
+                    stat[25] += good[:ns].sum()             # against the croucher
+                    stat[26] += bad[:ns].sum()
                     stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
                     stat[15] += info["stood"][:start].sum()
                     stat[16] += info["fell"][:start].sum()
@@ -288,7 +302,7 @@ def main():
             dt = time.time() - t0
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
                        cuts=c[4] / e, kicks=c[21] / e, stabs=c[24] / e, rush=c[23] / max(c[22], 1), **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
-                       vs_past=c[6] / max(c[6] + c[7], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
+                       vs_past=c[6] / max(c[6] + c[7], 1), vs_low=c[25] / max(c[25] + c[26], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
                        rises=c[17] / max(c[17] + c[19], 1), finish=c[18] / max(c[20], 1), reach=env.sim.reach, stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()

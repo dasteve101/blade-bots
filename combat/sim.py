@@ -50,8 +50,11 @@ PARTS = ["head", "trunk"] + BODY_NAMES[2:]
 TOUGH = [32., 72., 30., 22., 30., 22., 36., 26., 36., 26.]
 LIMP = 0.03         # motor strength left in a severed limb
 DOWN_SECONDS = 4.0  # a robot with more than its feet on the floor this long loses
+DOWN_TRAIN = 10.0   # and in training, where there is time to learn to get up
 RISE = 4.0          # the count runs back this many times faster once only its feet touch
 ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or lying down
+TILTED = 0.4        # chance in training that a robot standing up starts tilted, any way, by up to TILT_MOST
+TILT_MOST = 0.6     # rad; the fighters save nearly all of the first 0.2 and hardly any past 0.4
 PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
@@ -359,7 +362,9 @@ class Sim:
         # get-up practice: which robots started part way through a move, and how far down
         # the list of moments, from nearly up to flat on the floor, starts are drawn
         self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), 0.05
-        self.odd_start, self.practice = ODD_START, PRACTICE
+        self.odd_start, self.practice, self.tilted = ODD_START, PRACTICE, 0.0
+        self.tilt_x, self.tilt_q = self._tilted_stands(4096)
+        self.steady = torch.zeros(n, 2, dtype=torch.bool, device=device)      # these always start whole and standing straight
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
         self.sealed = torch.zeros(n, dtype=torch.bool, device=device)      # fight decided, no more cutting
         self.target = self.adef.expand(n, 2, ACT).clone()
@@ -401,6 +406,17 @@ class Sim:
         x[..., 2] += 0.02 - low.amin(1, keepdim=True)
         return x, q, t
 
+    def _tilted_stands(self, m):
+        """The guard stance leaning any way, on the edge of a foot: some can be saved with a quick step, some cannot."""
+        d = self.device
+        ang, tilt = torch.rand(m, device=d) * 2 * math.pi, torch.rand(m, device=d) * TILT_MOST
+        root = qexp(torch.stack((torch.cos(ang) * tilt, torch.sin(ang) * tilt, torch.zeros_like(ang)), -1))[:, None].expand(-1, NB, -1)
+        x, q = qrot(root, self.stand_x.expand(m, -1, -1)), qmul(root, self.stand_q.expand(m, -1, -1))
+        k = self.ng - len(_LOOSE)
+        low = (x[:, self.gbody[:k]] + qrot(q[:, self.gbody[:k]], self.gloc[:, :k].expand(m, -1, -1)))[..., 2] - self.grad[0, :k, 0]
+        x[..., 2] -= low.amin(1, keepdim=True)
+        return x, q
+
     def add_moves(self, bank):
         """Most awkward starts will be poses from these ways up (see getup.py)."""
         x, q = bank["x"], bank["q"]
@@ -415,7 +431,7 @@ class Sim:
         """Respawn the masked envs: robots face each other at a random spot."""
         n, d = self.n, self.device
         gap = 1.6 + 5.0 * torch.rand(n, device=d) ** 1.5 * noise + (1 - noise) * 1.4
-        practice = (torch.rand(n, device=d) < self.practice) & (noise >= 1)
+        practice = (torch.rand(n, device=d) < self.practice) & (noise >= 1) & ~self.steady.any(-1)
         gap = torch.where(practice, 5 + 4 * torch.rand(n, device=d), gap)
         # a disc of random size for some fights; get-up practice keeps the full one
         some = (torch.rand(n, device=d) < self.small) & ~practice & (noise >= 1)
@@ -431,7 +447,7 @@ class Sim:
         yaw = torch.stack((ang, ang + math.pi), 1) + noise * 0.5 * torch.randn(n, 2, device=d)
         o = torch.zeros_like(yaw)
         qy = torch.stack((torch.cos(yaw / 2), o, o, torch.sin(yaw / 2)), -1)[:, :, None].expand(-1, -1, NB, -1)
-        odd = ((torch.rand(n, 2, device=d) < self.odd_start) & (noise >= 1)) | practice[:, None]
+        odd = ((torch.rand(n, 2, device=d) < self.odd_start) & (noise >= 1) & ~self.steady) | practice[:, None]
         pick = torch.randint(0, self.n_odd, (n, 2), device=d)
         moves = torch.zeros_like(odd)
         if len(self.odd_x) > self.n_odd:
@@ -440,9 +456,11 @@ class Sim:
                                                           * (len(self.odd_x) - self.n_odd - 1)).long(), pick)
         self.mid_move = torch.where(mask.view(n, 1), moves, self.mid_move)
         o_ = odd[..., None, None]
-        x = qrot(qy, torch.where(o_, self.odd_x[pick], self.stand_x))
+        lean = ((torch.rand(n, 2, device=d) < self.tilted) & (noise >= 1) & ~self.steady)[..., None, None]
+        which = torch.randint(0, len(self.tilt_x), (n, 2), device=d)
+        x = qrot(qy, torch.where(o_, self.odd_x[pick], torch.where(lean, self.tilt_x[which], self.stand_x)))
         x = x + torch.cat((pos, o[..., None]), -1)[:, :, None]
-        q = qmul(qy, torch.where(o_, self.odd_q[pick], self.stand_q))
+        q = qmul(qy, torch.where(o_, self.odd_q[pick], torch.where(lean, self.tilt_q[which], self.stand_q)))
         m = mask.view(n, 1, 1)
         self.x = torch.where(m, x.flatten(1, 2), self.x)
         self.q = torch.where(m, q.flatten(1, 2), self.q)
@@ -460,7 +478,7 @@ class Sim:
         # In training some robots start already maimed, to learn to cope with it.
         # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin
         odds = self.tough.new_tensor([0, 0, .04, .06, .04, .06, .01, .02, .01, .02])
-        maim = (torch.rand(n, 2, 10, device=d) < odds).float() * (noise >= 1)
+        maim = (torch.rand(n, 2, 10, device=d) < odds).float() * (noise >= 1) * ~self.steady[..., None]
         maim = maim * (maim[..., [3, 5]].sum(-1, keepdim=True) + maim[..., [2, 4]].sum(-1, keepdim=True) < 2)
         self.cut = torch.where(mask.view(n, 1, 1), maim, self.cut)
         self.down = torch.where(m, 0.0, self.down)

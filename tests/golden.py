@@ -6,6 +6,7 @@ import torch
 from combat.env import FightEnv
 from combat.export import RUNS, brain_bytes, model_json
 from combat.policy import stack_fighters
+from combat.scripted import Croucher
 
 out = Path(sys.argv[1])
 torch.manual_seed(3)
@@ -68,4 +69,8 @@ with torch.no_grad():
             mu = brain.act(o.transpose(0, 1), sample=False).transpose(0, 1)
             cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
                               dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
+low = Croucher(s)                                           # the scripted opponent, asked about the same moments at any time
+for c in cases:
+    c["time"] = (20 * torch.rand(N, 1)).expand(N, 2).tolist()
+    c["low"] = low.act(torch.tensor(c["obs"]), torch.tensor(c["time"])).tolist()
 (out / "golden.json").write_text(json.dumps(dict(model=json.loads(model_json()), cases=cases)))

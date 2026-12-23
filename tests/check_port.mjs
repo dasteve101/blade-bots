@@ -2,8 +2,9 @@
 import { readFileSync } from "node:fs";
 import { Fight } from "../web/sim.js";
 import { CpuBrains } from "../web/brain.js";
+import { croucher } from "../web/scripted.js";
 const dir = process.argv[2], { model, cases } = JSON.parse(readFileSync(`${dir}/golden.json`));
-const err = { obs: [], act: [], target: [], x: [], q: [], v: [], dmg: [], clash: [], cut: [], gone: [], down: [], foot: [], stab: [], side: [] };
+const err = { obs: [], act: [], low: [], target: [], x: [], q: [], v: [], dmg: [], clash: [], cut: [], gone: [], down: [], foot: [], stab: [], side: [] };
 const diff = (a, b) => { const f = [a].flat(9), g = [b].flat(9); if (f.length !== g.length) throw Error(`size ${f.length} vs ${g.length}`); return Math.max(...f.map((v, i) => Math.abs(v - g[i]))); };
 const bin = (s) => new Float32Array(new Uint8Array(readFileSync(`${dir}/${s}.bin`)).buffer);
 const brains = new CpuBrains(model.layers, [bin("red"), bin("blue")]);
@@ -15,6 +16,7 @@ for (const c of cases) for (let i = 0; i < c.obs.length; i++) {
   const obs = [f.observe(0), f.observe(1)], act = await brains.act(obs), nt = f.free.length;
   err.obs.push(diff(obs.map((o) => [...o]), c.obs[i]));
   err.act.push(diff(act.map((a) => [...a]), c.act[i]));
+  err.low.push(diff(obs.map((o, r) => [...croucher(model, f.free, o, c.time[i][r])]), c.low[i]));
   if (!c.staged) err.target.push(diff([0, 1].map((r) => f.actionToTarget(c.act[i][r].slice(0, nt))), c.target_in[i]));
   const t0 = performance.now(), ev = f.tick(c.target_in[i]);
   ms += performance.now() - t0; n++;
@@ -26,7 +28,7 @@ for (const c of cases) for (let i = 0; i < c.obs.length; i++) {
   maimed += c.before.cut[i].flat().some((v) => v >= 1);
   hits += c.dmg[i].some((d) => d > 0); clashes += c.clash[i] > 0;
 }
-const limit = { obs: 2e-3, act: 5e-3, target: 1e-5, x: 2e-3, q: 1e-2, v: 0.5, dmg: 0.02, clash: 0.5, cut: 0.02, gone: 0, down: 1e-5, foot: 0, stab: 0, side: 0 };
+const limit = { obs: 2e-3, act: 5e-3, low: 5e-3, target: 1e-5, x: 2e-3, q: 1e-2, v: 0.5, dmg: 0.02, clash: 0.5, cut: 0.02, gone: 0, down: 1e-5, foot: 0, stab: 0, side: 0 };
 let bad = 0;
 for (const [k, e] of Object.entries(err)) {
   e.sort((a, b) => a - b);

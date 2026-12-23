@@ -3,6 +3,7 @@ import { buildWorld, buildRobot, Sparks, Trails, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
 import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS } from "./sim.js";
 import { makeBrains } from "./brain.js";
+import { croucher } from "./scripted.js";
 
 const $ = (id) => document.getElementById(id);
 const M = await (await fetch("data/model.json")).json();
@@ -19,13 +20,12 @@ const hud = new Hud($("hud"));
 const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 200);
 camera.up.set(0, 0, 1);
 
-// lines of picture: standard and sharp; the status bar keeps its own chunky pixels
-const LINES = [480, 720], HUD_LINES = 240;
-let res = 0;
+let picture = 480;                                          // height of the picture in pixels; less on slow machines
+const HUD_LINES = 240;
 function resize() {
   // in portrait, size by width instead so the status bar still fits
   const aspect = innerWidth / innerHeight, size = (n) => { const h = Math.round(Math.max(n, n / aspect)); return [Math.round(h * aspect), h]; };
-  const [w, h] = size(LINES[res]);
+  const [w, h] = size(picture);
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
   post.setSize(w, h);
@@ -93,12 +93,15 @@ const score = { red: 0, blue: 0 };
 
 // "Latest" is the brain still in training, or in the published copy the newest one there
 const chosen = (side) => (pick[side] === "latest" && runs[pick.run]?.latest === false ? runs[pick.run].ckpts.at(-1) : pick[side]);
+const CROUCHER = "croucher";                              // follows a script, so it has no brain; any will do for the unused place
 async function loadBrain(side) {
-  const r = await fetch(`data/brains/${pick.run}/${chosen(side)}.${side}.bin`);
+  const name = pick[side] === CROUCHER ? runs[pick.run]?.ckpts[0] ?? "latest" : chosen(side);
+  const r = await fetch(`data/brains/${pick.run}/${name}.${side}.bin`);
   if (!r.ok) throw new Error("NO FIGHTERS YET - TRAIN FIRST");
   return new Float32Array(await r.arrayBuffer());
 }
 const label = (c) => {
+  if (pick[c] === CROUCHER) return "CROUCHER";
   const f = chosen(c), n = f === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(f.slice(5));
   return Number.isFinite(n) ? `GEN ${n}` : "";
 };
@@ -117,11 +120,13 @@ async function newFight() {
     $("backend").textContent = brains.name === "WEBGPU" ? "Brains are running on WebGPU." : `Brains are running on the CPU (${made.why}).`;
     frames = []; callout = null; head = 0; done = 0; over = false; result = null; notice = "";
     names = [label("red"), label("blue")];
+    const sides = [pick.red, pick.blue];
     sparks.clear();
     let after = 0;
     while (live() && !over) {
       if (frames.length - head > 45) { await new Promise((r) => setTimeout(r, 15)); continue; }
-      const acts = await brains.act(see()), n = fight.free.length;
+      const seen = see(), acts = await brains.act(seen), n = fight.free.length;
+      sides.forEach((s, r) => { if (s === CROUCHER) acts[r] = croucher(M, fight.free, seen[r], fight.t); });
       for (let k = 0; k < M.chunk; k++) {
         const ev = fight.tick(acts.map((a) => fight.actionToTarget(a.subarray(k * n, (k + 1) * n))));
         if (live()) frames.push(fight.frame(ev));
@@ -266,8 +271,7 @@ addEventListener("keydown", (e) => {
     case "KeyN": newFight(); break;
     case "KeyP": togglePause(); break;
     case "KeyF": cycleSpeed(); break;
-    case "KeyO": auto = spin = true; elev = 0.18; zoom = 1; break;
-    case "KeyV": res = (res + 1) % LINES.length; resize(); break;
+    case "KeyO": document.exitPointerLock?.(); auto = spin = true; elev = 0.18; zoom = 1; break;
     case "KeyH": showHud = !showHud; break;
     case "KeyK": sound = !sound; if (!sound) hush(); break;
     case "KeyM": toggleMenu(); break;
@@ -321,7 +325,7 @@ async function loadState() {
   if (!pick.run || !runs[pick.run]) pick.run = runs[s.default] ? s.default : list[0] ?? s.default;
   fill($("run"), list.map((r) => [r, r]), pick.run);
   const c = (runs[pick.run]?.ckpts ?? []).slice().reverse().map((n) => [n, "Generation " + Number(n.slice(5))]);
-  for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], ...c], pick[k]);
+  for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], [CROUCHER, "Croucher (scripted)"], ...c], pick[k]);
   chart(runs[pick.run]?.metrics ?? []);
 }
 function fill(sel, opts, value) {
@@ -361,10 +365,10 @@ function chart(rows) {
 // ---- keep it smooth: a device that cannot manage the full picture gets a smaller one -----
 let slow = 0, seen = 0;
 function pace(dt) {
-  if (document.hidden || LINES[0] <= 300 || res) return;
+  if (document.hidden || picture <= 300) return;
   seen++; slow += dt > 0.03;
   if (seen < 90) return;
-  if (slow > 60) { LINES[0] = LINES[0] > 400 ? 360 : 300; resize(); }
+  if (slow > 60) { picture = picture > 400 ? 360 : 300; resize(); }
   seen = slow = 0;
 }
 
@@ -414,7 +418,7 @@ function loop(now) {
     bigColor: ended ? { red: "#ff5038", blue: "#7098ff" }[result.winner] ?? "#e8a030" : "#e8a030",
     sub: ended ? (result.reason === "knockdown" && result.legs ? "CUT OFF AT THE LEGS" : HOW[result.reason]) : "",
     hintLow: touching,          // the buttons sit at the top on phones
-    hint: notice || (!auto || !showHud || !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M FOR MENU"),
+    hint: notice || (!showHud ? "" : !auto ? "O - BACK TO CHASE VIEW" : !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M FOR MENU"),
   });
 }
 await loadState();

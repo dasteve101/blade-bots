@@ -19,6 +19,7 @@ import torch
 from . import sim as S
 from .env import OBS_DIM, ACT_DIM
 from .policy import EXTRA, HIDDEN, grow
+from .scripted import NAMES, tuned
 from .train import milestone
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -37,6 +38,7 @@ def model_json():
         parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP, beaten=S.BEATEN, down_seconds=S.DOWN_SECONDS, rise=S.RISE, odd_show=S.ODD_SHOW,
         mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, grips=S.GRIPS, kpairs=S.KPAIRS,
         smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, stab=dict(speed=S.STAB_SPEED, tip=S.STAB_TIP, line=S.STAB_LINE, limb=S.STAB_LIMB, core=S.STAB_CORE), hit_cooldown=S.HIT_COOLDOWN,
+        croucher=dict(zip(NAMES, tuned())),
         layers=[OBS_DIM, *HIDDEN, *[f"+{HIDDEN[-1]}"] * EXTRA, ACT_DIM]        # "+": adds to its input
         ))
 
