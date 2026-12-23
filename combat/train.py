@@ -57,6 +57,7 @@ def main():
     ap.add_argument("--run", default="main")
     ap.add_argument("--envs", type=int, default=4096)
     ap.add_argument("--opponents", type=int, default=8, help="how many past fighters to face at a time")
+    ap.add_argument("--style", choices=("stab", "kick"), help="raise a specialist to spar against")
     ap.add_argument("--horizon", type=int, default=24)
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--minibatches", type=int, default=4)
@@ -112,6 +113,7 @@ def main():
 
     N, T = a.envs, a.horizon
     env = FightEnv(N, dev)
+    env.style = a.style
     moves = Path("runs/getup_moves.pt")
     if moves.exists():
         env.sim.add_moves(torch.load(moves, weights_only=True))
@@ -145,7 +147,11 @@ def main():
 
     def draw_opponents():
         # every saved generation is as likely as any other, from the untrained first to the newest
-        who = random.sample(pool, G) if len(pool) >= G else random.choices(pool, k=G)
+        # specialists, if there are any, always get one place each
+        fixed = sorted((out / "specialists").glob("*.pt"))[:G // 2]
+        k = G - len(fixed)
+        who = fixed + (random.sample(pool, k) if len(pool) >= k else random.choices(pool, k=k))
+        random.shuffle(who)                                 # the place decides whether it plays red or blue
         picks = [(torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2) for g, f in enumerate(who)]
         return stack_fighters(picks, dev)
 

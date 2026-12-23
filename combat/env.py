@@ -31,6 +31,7 @@ class FightEnv:
         self.n, self.device, self.noise = n, device, noise
         self.max_steps, self.down_limit = int(max_seconds / DT), down_limit
         self.t = torch.zeros(n, device=device)
+        self.style = None                                   # "stab" or "kick": pay extra for it, see taste()
         self.poise = 0.0                                    # extra pay for being on your feet (first lesson)
         self.worst = torch.zeros(n, 2, device=device)       # highest the count got since each was last properly up
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
@@ -186,6 +187,8 @@ class FightEnv:
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
                   - 5.0 * timeout.float()[:, None])
+        if self.style:
+            reward = reward + self.taste(X, V, W, dirn, kick, stabs)
         # after the win: stand upright and calm
         calm = (0.05 * up.clamp(0, 1) * tall - 0.02 * floor - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
                 - 4.0 * fell.float())
@@ -198,6 +201,24 @@ class FightEnv:
                     counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
                     kicks=kicks, stabs=stabs, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
         return reward, end, info
+
+    def taste(self, X, V, W, dirn, kick, stabs):
+        """Extra pay that makes a specialist to spar against: most for landing its move, a little for a real try."""
+        s = self.sim
+        length = lambda v: v.square().sum(-1).clamp_min(1e-8).sqrt()
+        if self.style == "kick":
+            legs = [7, 9]
+            swing = ((V[:, :, legs] - V[:, :, :1]) * dirn[:, :, None]).sum(-1)       # shins, faster than the hips
+            gap = length(X[:, :, legs, None] - X.flip(1)[:, :, None, [0, 1, 6, 8]]).amin(-1)      # to its trunk or a thigh
+            near = ((1.5 - gap) / 0.8).clamp(0, 1)          # they fight at sword's length, so draw it in gradually
+            return 1.0 * kick + 0.04 * ((swing - 0.5).clamp(0, 5) * near * (1 - s.gone()[..., legs])).sum(-1)
+        fore = [3, 5]
+        hand, tip = s.blades()
+        line = (tip - hand) / length(tip - hand)[..., None]
+        speed = ((V[:, :, fore] + cross(W[:, :, fore], tip - X[:, :, fore])) * line).sum(-1)     # point first
+        aim = X.flip(1)[:, :, 1:2] - tip
+        good = (length(aim) < 0.7) & ((aim * line).sum(-1) > 0.8 * length(aim))
+        return 2.7 * stabs + 0.02 * ((speed - 1).clamp(0, 5) * good * (1 - s.gone()[..., fore])).sum(-1)
 
     def reset(self, mask):
         self.sim.reset(mask, self.noise)
