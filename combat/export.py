@@ -1,0 +1,94 @@
+"""Turn checkpoints into files the browser can run.
+
+  data/model.json                      robot, joints, contacts, rules
+  data/state.json                      runs, checkpoints, training history
+  data/brains/<run>/<ckpt>.<side>.bin  float32 weights of one fighter
+
+`./run.sh watch` answers these paths live; `./run.sh export` writes them, plus
+the web page, into dist/ as a static site that needs no Python.
+"""
+import argparse
+import functools
+import json
+import shutil
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from . import sim as S
+from .env import OBS_DIM, ACT_DIM
+from .policy import HIDDEN
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNS = ROOT / "runs"
+
+
+@functools.cache
+def model_json():
+    s = S.Sim(1, "cpu", compile=False)
+    joints = [dict(zip(("parent", "child", "anchor", "lo", "hi", "def", "kp", "kd", "tau"), j)) for j in S._J]
+    return json.dumps(dict(
+        com=S.COM, mass=S.MASS, inertia=S.INERTIA, joints=joints, colors=S.COLORS, ground=S._GROUND, capsules=S._CAPS,
+        head=[0, 0, 1.68], hand=S.HAND, tip=S._blade_tip(1), foot_pitch=S.FOOT_PITCH,
+        stand_x=s.stand_x.tolist(), stand_q=s.stand_q.tolist(),
+        arena=S.ARENA_R, tick=S.TICK, substeps=S.SUBSTEPS, h=S.H, chunk=S.CHUNK, grav=S.GRAV,
+        mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, kpairs=S.KPAIRS, max_hp=S.MAX_HP,
+        smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, hit_damage=S.HIT_DAMAGE, hit_cooldown=S.HIT_COOLDOWN,
+        layers=[OBS_DIM, *HIDDEN, ACT_DIM]))
+
+
+def brain_bytes(path, side):
+    """mean, 1/std, then (weights, bias) per layer; weights are [input][output]."""
+    b = torch.load(path, map_location="cpu", weights_only=True)["brains"]
+    i = side % b["log_std"].shape[0]
+    parts = [b["mean"][i], (b["var"][i] + 1e-4).rsqrt()]
+    for l in range(len(HIDDEN) + 1):
+        parts += [b[f"actor.w.{l}"][i], b[f"actor.b.{l}"][i]]
+    return np.concatenate([p.numpy().astype("<f4").ravel() for p in parts]).tobytes()
+
+
+def state(default):
+    runs = {}
+    for d in sorted(RUNS.iterdir()) if RUNS.exists() else []:
+        if not (d / "latest.pt").exists():
+            continue
+        rows, f = [], d / "metrics.jsonl"
+        if f.exists():
+            lines = f.read_text().splitlines()
+            for l in lines[::max(1, len(lines) // 200)] + lines[-1:]:
+                r = json.loads(l)
+                rows.append({k: round(r[k], 4) for k in ("iter", "steps", "seconds", "dmg", "blades", "ringout", "knockdown", "timeout", "red", "blue", "speed")})
+        runs[d.name] = dict(ckpts=[p.stem for p in sorted(d.glob("ckpt_*.pt"))], metrics=rows)
+    return dict(runs=runs, default=default)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="write a static, Python-free copy of the game to dist/")
+    ap.add_argument("--run", default="main")
+    ap.add_argument("--keep", type=int, default=12, help="how many checkpoints to include")
+    a = ap.parse_args()
+    st = state(a.run)
+    if a.run not in st["runs"]:
+        raise SystemExit(f"no trained run called {a.run!r}")
+    r = st["runs"] = {a.run: st["runs"][a.run]}
+    c = r[a.run]["ckpts"]
+    if len(c) > a.keep:
+        c = [c[round(i * (len(c) - 1) / (a.keep - 1))] for i in range(a.keep)]
+    r[a.run]["ckpts"] = c
+    dist = ROOT / "dist"
+    shutil.copytree(ROOT / "web", dist, dirs_exist_ok=True)
+    out = dist / "data" / "brains" / a.run
+    shutil.rmtree(dist / "data", ignore_errors=True)
+    out.mkdir(parents=True)
+    (dist / "data" / "model.json").write_text(model_json())
+    (dist / "data" / "state.json").write_text(json.dumps(st))
+    for name in c + ["latest"]:
+        for i, side in enumerate(("red", "blue")):
+            (out / f"{name}.{side}.bin").write_bytes(brain_bytes(RUNS / a.run / f"{name}.pt", i))
+    size = sum(f.stat().st_size for f in dist.rglob("*") if f.is_file())
+    print(f"wrote {dist} ({size/1e6:.1f} MB, {len(c)+1} generations). Any static file server can host it.")
+
+
+if __name__ == "__main__":
+    main()

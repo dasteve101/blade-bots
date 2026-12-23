@@ -1,0 +1,82 @@
+"""Physics sanity checks. Run: ./run.sh check   (add 'cpu' to avoid the GPU)"""
+import sys
+import torch
+from combat.sim import Sim, ACT, ARENA_R, GRAV, H, MASS, NB, TICK
+
+dev = "cpu" if "cpu" in sys.argv else "cuda:0"
+torch.manual_seed(0)
+fails = []
+
+
+def check(name, ok, info=""):
+    print(("PASS " if ok else "FAIL ") + name, info, flush=True)
+    if not ok:
+        fails.append(name)
+
+
+s = Sim(64, dev, compile=False)
+all_ = torch.ones(64, dtype=torch.bool, device=dev)
+
+# 1. holding the guard stance: solver stays finite, joints stay together
+s.reset(all_, noise=0.0)
+z0 = s.x[:, 0, 2].clone()
+up = []
+for i in range(60):
+    s.tick(s.adef.expand(64, 2, ACT))
+    up.append(s.x[:, 0, 2].mean().item())
+check("stance holds for 0.5 s", abs(up[29] - z0.mean().item()) < 0.06, f"pelvis {z0.mean():.3f} -> {up[29]:.3f} -> {up[-1]:.3f}")
+check("joints closed at rest", s.joint_error().max() < 0.01, f"max gap {s.joint_error().max():.4f} m")
+
+# 2. free fall outside the arena
+s.reset(all_, noise=0.0)
+s.x[..., 0] += 30
+z0 = s.x[:, 0, 2].clone()
+for i in range(30):
+    s.tick(s.adef.expand(64, 2, ACT))
+drop = (z0 - s.x[:, 0, 2]).mean().item()
+check("robots fall into the void", abs(drop - 0.5 * GRAV * 0.25) < 0.08, f"fell {drop:.3f} m in 0.5 s, expected {0.5*GRAV*.25:.3f}")
+
+# 3. momentum: internal joint torques must not push the robot around in mid-air
+s.reset(all_, noise=0.0)
+s.x[..., 0] += 30
+m = torch.tensor(MASS, device=dev).view(1, 1, NB, 1)
+com = lambda: (s.robots()[0] * m).sum(2) / m.sum()
+c0 = com()
+for i in range(30):
+    if i % 6 == 0:
+        t = s.action_to_target(torch.rand(64, 2, ACT, device=dev) * 2 - 1)
+    s.tick(t)
+drift = (com() - c0)[..., :2].norm(dim=-1).max().item()
+check("no self-propulsion in free fall", drift < 0.03, f"max horizontal COM drift {drift:.4f} m")
+
+# 4. random flailing in contact: nothing explodes
+s.reset(all_, noise=1.0)
+worst = 0.
+hits = 0.
+for i in range(150):
+    if i % 4 == 0:
+        t = s.action_to_target(torch.randn(64, 2, ACT, device=dev))
+    ev = s.tick(t)
+    hits += ev["dmg"].sum().item()
+    worst = max(worst, s.joint_error().quantile(0.999).item())
+fin = all(torch.isfinite(a).all().item() for a in (s.x, s.q, s.v, s.w))
+check("finite under random actions", fin)
+check("joints closed under random actions", worst < 0.05, f"p99.9 gap {worst:.4f} m")
+inside = s.x[..., :2].norm(dim=-1) < ARENA_R - 0.3
+zmin = s.x[..., 2][inside].min().item()
+check("nobody sinks through the floor", zmin > -0.05, f"lowest body centre {zmin:.3f} m")
+
+# 5. overlapping robots are pushed apart and blades score
+s.reset(all_, noise=0.0)
+s.x[:, NB:] = s.x[:, NB:] * 1.0
+mid = (s.x[:, 0] - s.x[:, NB]) * torch.tensor([1., 1., 0.], device=dev)
+s.x[:, NB:] += (mid * (1 - 0.7 / mid.norm(dim=-1, keepdim=True)))[:, None]
+hp = 0.
+for i in range(90):
+    a = torch.zeros(64, 2, ACT, device=dev)
+    a[..., 3:11] = 1.0 if (i // 10) % 2 else -1.0
+    hp += s.tick(s.action_to_target(a))["dmg"].sum().item()
+check("swinging blades at close range deal damage", hp > 0, f"{hp/64:.1f} hp per env")
+
+print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
+sys.exit(bool(fails))

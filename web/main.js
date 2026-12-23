@@ -1,0 +1,299 @@
+import * as THREE from "three";
+import { buildWorld, buildRobot, Sparks, buildPost } from "./world.js";
+import { Hud } from "./hud.js";
+import { Fight } from "./sim.js";
+import { makeBrains } from "./brain.js";
+
+const $ = (id) => document.getElementById(id);
+const M = await (await fetch("data/model.json")).json();
+const HP = 140, HIT = 142, CLASH = 158;
+
+const renderer = new THREE.WebGLRenderer({ canvas: $("view"), antialias: false });
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+const { scene, flash, sky } = buildWorld(M.arena);
+const robots = [buildRobot(scene, M, "red"), buildRobot(scene, M, "blue")];
+const parts = robots.flat();
+const sparks = new Sparks(scene, M.arena);
+const post = buildPost();
+const hud = new Hud($("hud"));
+const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 200);
+camera.up.set(0, 0, 1);
+
+const LINES = [240, 360, 160];
+let res = 0;
+function resize() {
+  const h = LINES[res], w = Math.round((h * innerWidth) / innerHeight);
+  renderer.setPixelRatio(1);
+  renderer.setSize(w, h, false);
+  post.rt.setSize(w, h);
+  hud.size(w, h);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+addEventListener("resize", resize);
+resize();
+
+// ---- sound: short synthesized clangs, quieter with distance --------------------
+let ac = null, noise = null, sound = true;
+function wakeAudio() {
+  if (ac) return;
+  ac = new AudioContext();
+  noise = ac.createBuffer(1, ac.sampleRate * 0.3, ac.sampleRate);
+  const d = noise.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
+}
+function clang(pos, power, metal) {
+  if (!ac || !sound) return;
+  const v = Math.min(0.5, power) / (1 + camera.position.distanceTo(pos) * 0.25), t = ac.currentTime;
+  const out = ac.createGain();
+  out.gain.value = v; out.connect(ac.destination);
+  const n = ac.createBufferSource(), f = ac.createBiquadFilter();
+  n.buffer = noise; f.type = "bandpass"; f.frequency.value = metal ? 3200 : 500; f.Q.value = 0.8;
+  n.connect(f).connect(out); n.start(t);
+  for (const r of metal ? [1, 1.48, 2.76] : [1, 1.3]) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = metal ? "triangle" : "square";
+    o.frequency.setValueAtTime((metal ? 900 : 110) * r * (0.9 + Math.random() * 0.2), t);
+    g.gain.setValueAtTime(0.35, t); g.gain.exponentialRampToValueAtTime(0.001, t + (metal ? 0.35 : 0.16));
+    o.connect(g).connect(out); o.start(t); o.stop(t + 0.4);
+  }
+}
+
+// ---- fight engine: physics and brains run here, a little ahead of playback --------
+const RULES = { seconds: 45, down: 0.6, aftermath: 200 };
+const pick = { run: null, red: "latest", blue: "latest", gpu: true };
+let frames = [], head = 0, done = 0, over = false, result = null;
+let paused = false, speed = 1, names = ["", ""], notice = "LOADING", clashCool = 0, backend = "", session = 0;
+const score = { red: 0, blue: 0 };
+
+async function loadBrain(side) {
+  const r = await fetch(`data/brains/${pick.run}/${pick[side]}.${side}.bin`);
+  if (!r.ok) throw new Error("NO FIGHTERS YET - TRAIN FIRST");
+  return new Float32Array(await r.arrayBuffer());
+}
+const label = (c) => {
+  const n = pick[c] === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(pick[c].slice(5));
+  return n ? `GEN ${n}` : "";
+};
+
+async function newFight() {
+  const me = ++session, live = () => me === session;       // a newer fight cancels this one
+  let brains = null;
+  try {
+    if (pick.red === "latest" || pick.blue === "latest") await loadState();
+    const weights = await Promise.all([loadBrain("red"), loadBrain("blue")]);
+    const fight = new Fight(M), see = () => [fight.observe(0), fight.observe(1)];
+    const made = await makeBrains(M.layers, weights, see(), pick.gpu);
+    brains = made.brains;
+    if (!live()) return;
+    backend = brains.name;
+    $("backend").textContent = brains.name === "WEBGPU" ? "Brains are running on WebGPU." : `Brains are running on the CPU (${made.why}).`;
+    frames = []; head = 0; done = 0; over = false; result = null; notice = "";
+    names = [label("red"), label("blue")];
+    sparks.clear();
+    let after = 0;
+    while (live() && !over) {
+      if (frames.length - head > 45) { await new Promise((r) => setTimeout(r, 15)); continue; }
+      const acts = await brains.act(see()), n = fight.free.length;
+      for (let k = 0; k < M.chunk; k++) {
+        const hp = fight.hp, ev = fight.tick(acts.map((a) => fight.actionToTarget(a.subarray(k * n, (k + 1) * n))));
+        if (result) fight.hp = hp;                          // no scoring after the bell
+        if (live()) frames.push(fight.frame(ev));
+      }
+      fight.t += M.chunk * M.tick;
+      if (!live()) return;
+      if (result) { after += M.chunk; over = after >= RULES.aftermath; continue; }
+      const j = fight.judge(RULES.seconds, RULES.down);
+      if (j) {
+        result = { winner: j.winner, reason: j.reason, tick: frames.length - 1 };
+        fight.power = j.lost.map((l) => (l ? 0.02 : 1));    // the beaten robot goes limp
+      }
+    }
+  } catch (e) {
+    if (live()) { console.error(e); notice = e.message.toUpperCase(); setTimeout(() => live() && newFight(), 5000); }
+  } finally {
+    brains?.destroy();
+  }
+}
+
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), hitAt = new THREE.Vector3();
+function pose(f) {
+  const i = Math.min(Math.floor(f), frames.length - 1), j = Math.min(i + 1, frames.length - 1), k = f - i;
+  const A = frames[i], B = frames[j];
+  for (let b = 0; b < 20; b++) {
+    const o = b * 7, p = parts[b];
+    p.position.set(A[o] + (B[o] - A[o]) * k, A[o + 1] + (B[o + 1] - A[o + 1]) * k, A[o + 2] + (B[o + 2] - A[o + 2]) * k);
+    qa.set(A[o + 4], A[o + 5], A[o + 6], A[o + 3]); qb.set(B[o + 4], B[o + 5], B[o + 6], B[o + 3]);
+    p.quaternion.copy(qa.slerp(qb, k));
+  }
+}
+function effects(f) {
+  for (let h = 0; h < 4; h++) {
+    const o = HIT + h * 4, d = f[o];
+    if (d <= 0) continue;
+    hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
+    sparks.burst(hitAt.x, hitAt.y, hitAt.z, 8 + Math.min(40, d * 2), [1, 0.62, 0.15], 2 + d * 0.08);
+    for (let i = 0; i < 1 + d / 6; i++) sparks.stain(hitAt.x + Math.random() * 0.8 - 0.4, hitAt.y + Math.random() * 0.8 - 0.4);
+    flash.position.copy(hitAt); flash.intensity = Math.max(flash.intensity, 4 + d * 0.8);
+    clang(hitAt, 0.12 + d * 0.02, false);
+  }
+  clashCool -= 1;
+  if (f[CLASH] > 1.5 && clashCool <= 0) {
+    clashCool = 8;
+    hitAt.set(f[CLASH + 1], f[CLASH + 2], f[CLASH + 3]);
+    sparks.burst(hitAt.x, hitAt.y, hitAt.z, 10, [1, 0.95, 0.8], 2.5);
+    flash.position.copy(hitAt); flash.intensity = Math.max(flash.intensity, 5);
+    clang(hitAt, 0.05 + f[CLASH] * 0.03, true);
+  }
+}
+
+// ---- camera and controls -----------------------------------------------------------
+const keys = new Set();
+let yaw = 0, pitch = 0, auto = true, orbit = 0, showHud = true;
+const locked = () => document.pointerLockElement === $("view");
+$("view").addEventListener("click", () => {
+  wakeAudio();
+  if ($("menu").hidden) $("view").requestPointerLock()?.catch?.(() => {});
+});
+document.addEventListener("pointerlockchange", () => { if (locked()) takeControl(); else keys.clear(); });
+function takeControl() {
+  if (!auto) return;
+  const d = camera.getWorldDirection(new THREE.Vector3());
+  yaw = Math.atan2(d.y, d.x); pitch = Math.asin(d.z); auto = false;
+}
+addEventListener("mousemove", (e) => {
+  if (!locked()) return;
+  yaw -= e.movementX * 0.0022;
+  pitch = Math.max(-1.55, Math.min(1.55, pitch - e.movementY * 0.0022));
+});
+const MOVE = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyC"];
+addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
+  if (MOVE.includes(e.code) && $("menu").hidden) { takeControl(); e.preventDefault(); }
+  keys.add(e.code);
+  if (e.repeat) return;
+  wakeAudio();
+  switch (e.code) {
+    case "KeyN": newFight(); break;
+    case "KeyP": paused = !paused; break;
+    case "KeyF": speed = speed === 1 ? 0.35 : speed === 0.35 ? 0.1 : 1; break;
+    case "KeyO": auto = true; break;
+    case "KeyV": res = (res + 1) % LINES.length; resize(); break;
+    case "KeyH": showHud = !showHud; break;
+    case "KeyK": sound = !sound; break;
+    case "KeyM": toggleMenu(); break;
+  }
+});
+addEventListener("keyup", (e) => keys.delete(e.code));
+addEventListener("blur", () => keys.clear());
+
+const vel = new THREE.Vector3(), want = new THREE.Vector3(), focus = new THREE.Vector3(0, 0, 1), mid = new THREE.Vector3();
+function moveCamera(dt) {
+  if (auto) {
+    mid.copy(parts[0].position).add(parts[10].position).multiplyScalar(0.5);
+    mid.z = Math.max(0.2, Math.min(1, mid.z));
+    const gap = parts[0].position.distanceTo(parts[10].position);
+    focus.lerp(mid, 1 - Math.exp(-3 * dt));
+    orbit += dt * 0.18;
+    const r = Math.min(6, 2.4 + gap * 0.75);
+    camera.position.set(focus.x + Math.cos(orbit) * r, focus.y + Math.sin(orbit) * r, 1.75);
+    camera.lookAt(focus);
+    return;
+  }
+  const cp = Math.cos(pitch), k = (c) => (keys.has(c) ? 1 : 0);
+  const fw = k("KeyW") - k("KeyS"), rt = k("KeyD") - k("KeyA"), up = k("Space") - k("KeyC");
+  want.set(Math.cos(yaw) * cp * fw + Math.sin(yaw) * rt, Math.sin(yaw) * cp * fw - Math.cos(yaw) * rt, Math.sin(pitch) * fw + up);
+  if (want.lengthSq() > 1) want.normalize();
+  want.multiplyScalar(k("ShiftLeft") || k("ShiftRight") ? 13 : 5);
+  vel.lerp(want, 1 - Math.exp(-12 * dt));
+  camera.position.addScaledVector(vel, dt).clampLength(0, 60);
+  camera.lookAt(camera.position.x + Math.cos(yaw) * cp, camera.position.y + Math.sin(yaw) * cp, camera.position.z + Math.sin(pitch));
+}
+
+// ---- menu ------------------------------------------------------------------------------
+let runs = {};
+async function loadState() {
+  const s = await (await fetch("data/state.json")).json();
+  runs = s.runs;
+  const list = Object.keys(runs);
+  if (!pick.run || !runs[pick.run]) pick.run = runs[s.default] ? s.default : list[0] ?? s.default;
+  fill($("run"), list.map((r) => [r, r]), pick.run);
+  const c = (runs[pick.run]?.ckpts ?? []).slice().reverse().map((n) => [n, "Generation " + Number(n.slice(5))]);
+  for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], ...c], pick[k]);
+  chart(runs[pick.run]?.metrics ?? []);
+}
+function fill(sel, opts, value) {
+  sel.replaceChildren(...opts.map(([v, t]) => new Option(t, v, false, v === value)));
+}
+$("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; loadState(); };
+for (const k of ["red", "blue"]) $(k).onchange = () => (pick[k] = $(k).value);
+$("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
+$("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
+function toggleMenu() {
+  $("menu").hidden = !$("menu").hidden;
+  if (!$("menu").hidden) { document.exitPointerLock(); keys.clear(); loadState(); }
+}
+function chart(rows) {
+  const c = $("chart"), g = c.getContext("2d"), W = c.width, H = c.height;
+  g.clearRect(0, 0, W, H);
+  if (rows.length < 2) { $("stats").textContent = "No training history yet."; return; }
+  const max = Math.max(20, ...rows.map((r) => r.dmg)), last = rows.at(-1);
+  const line = (key, top, color) => {
+    g.strokeStyle = color; g.lineWidth = 4; g.beginPath();
+    rows.forEach((r, i) => g.lineTo((i / (rows.length - 1)) * W, H - 6 - (r[key] / top) * (H - 40)));
+    g.stroke();
+  };
+  line("dmg", max, "#e8a030");
+  line("blades", 1, "#d8d0c0");
+  g.font = "20px monospace";
+  g.fillStyle = "#e8a030"; g.fillText("damage per fight", 8, 22);
+  g.fillStyle = "#d8d0c0"; g.fillText("won by blades", 230, 22);
+  $("stats").textContent = `Generation ${last.iter}, ${(last.steps / 1e6).toFixed(0)}M samples. Average fight: ${last.seconds.toFixed(1)} s, ` +
+    `${last.dmg.toFixed(0)} damage. Ended by blades ${(last.blades * 100).toFixed(0)}%, ring-out ${(last.ringout * 100).toFixed(0)}%, ` +
+    `knockdown ${(last.knockdown * 100).toFixed(0)}%, time ${(last.timeout * 100).toFixed(0)}%.`;
+}
+
+// ---- main loop ------------------------------------------------------------------------------
+const HOW = { blades: "CUT DOWN", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
+let then = performance.now(), endWait = 0, counted = null;
+function loop(now) {
+  requestAnimationFrame(loop);
+  const dt = Math.min(0.05, (now - then) / 1000);
+  then = now;
+  const sdt = paused ? 0 : dt * speed;
+  if (frames.length) {
+    head = Math.min(head + sdt * 60, frames.length - 1);
+    pose(head);
+    while (done < Math.floor(head)) effects(frames[++done]);
+    if (over && head >= frames.length - 1) {
+      endWait += dt;
+      if (endWait > 0.6 && !paused) { endWait = -1e9; newFight(); }
+    } else endWait = 0;
+  }
+  const ended = result && head >= result.tick;
+  if (ended && counted !== result) { counted = result; if (result.winner) score[result.winner]++; }
+  sparks.step(sdt);
+  flash.intensity *= Math.exp(-14 * dt);
+  moveCamera(dt);
+  sky.position.copy(camera.position);
+  renderer.setRenderTarget(post.rt);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  renderer.render(post.scene, post.cam);
+
+  const cur = frames[Math.floor(head)];
+  const tick = ended ? result.tick : head;
+  hud.draw({
+    show: showHud, hp: cur ? [cur[HP], cur[HP + 1]] : [100, 100], time: tick / 60, paused, speed,
+    red: `${names[0]} WINS ${score.red}`, blue: `${names[1]} WINS ${score.blue}`,
+    big: notice ? "" : ended ? (result.winner ? `${result.winner} WINS` : "DRAW") : frames.length && head < 50 ? "FIGHT!" : "",
+    bigColor: ended ? { red: "#ff5038", blue: "#7098ff" }[result.winner] ?? "#e8a030" : "#e8a030",
+    sub: ended ? HOW[result.reason] : "",
+    hint: notice || (auto && showHud ? "CLICK TO FLY - WASD AND MOUSE - M FOR MENU" : ""),
+  });
+}
+await loadState();
+newFight();
+requestAnimationFrame(loop);
+window.__game = { camera, get backend() { return backend; }, get result() { return result; }, get auto() { return auto; }, get frames() { return frames; }, get head() { return head; }, pick, newFight };

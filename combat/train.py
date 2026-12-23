@@ -1,0 +1,246 @@
+"""PPO self-play. Physics, rollouts and learning all stay on the GPU.
+
+Stage 1 (default): one brain controls both robots and learns by fighting itself.
+Stage 2 (--rivals): red and blue become separate networks that only learn from
+their own side of the fight. A quarter of the fights are against old snapshots,
+so neither side can win by forgetting how to beat earlier styles.
+"""
+import argparse
+import json
+import math
+import random
+import time
+from pathlib import Path
+
+import torch
+
+from .env import FightEnv, OBS_DIM, ACT_DIM, REASONS
+from .policy import Brains, actor_params, stack_fighters
+
+
+def save(path, brains, opt, meta):
+    tmp = path.with_suffix(".tmp")
+    torch.save(dict(brains={k: v.detach().cpu() for k, v in brains.state_dict().items()},
+                    opt=opt.state_dict() if opt else None, meta=meta), tmp)
+    tmp.replace(path)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--run", default="main")
+    ap.add_argument("--envs", type=int, default=4096)
+    ap.add_argument("--horizon", type=int, default=24)
+    ap.add_argument("--epochs", type=int, default=4)
+    ap.add_argument("--minibatches", type=int, default=4)
+    ap.add_argument("--iters", type=int, default=1_000_000)
+    ap.add_argument("--minutes", type=float, default=0, help="stop after this long (0 = until Ctrl-C)")
+    ap.add_argument("--rivals", action="store_true", help="separate red and blue networks")
+    ap.add_argument("--gamma", type=float, default=0.99)
+    ap.add_argument("--lr", type=float, default=3e-4)
+    ap.add_argument("--entropy", type=float, default=0.0005)
+    ap.add_argument("--std-end", type=float, default=0.16, help="final exploration noise")
+    ap.add_argument("--std-decay", type=float, default=120, help="million samples over which noise shrinks")
+    ap.add_argument("--save-every", type=int, default=50)
+    ap.add_argument("--vram", type=float, default=0.10, help="max fraction of GPU memory")
+    ap.add_argument("--device", default="cuda:0")
+    ap.add_argument("--fresh", action="store_true", help="ignore existing checkpoints in the run")
+    a = ap.parse_args()
+
+    if a.device.startswith("cuda"):
+        if not torch.cuda.is_available():
+            raise SystemExit("No GPU visible to PyTorch; start this through ./run.sh train")
+        torch.cuda.set_per_process_memory_fraction(a.vram, a.device)
+    dev = a.device
+    out = Path("runs") / a.run
+    out.mkdir(parents=True, exist_ok=True)
+    latest = out / "latest.pt"
+
+    P = 2 if a.rivals else 1
+    it0, steps, lr, opt_state = 0, 0, a.lr, None
+    brains = Brains(P).to(dev)
+    if latest.exists() and not a.fresh:
+        ck = torch.load(latest, map_location=dev, weights_only=True)
+        it0, steps, lr = ck["meta"]["iter"], ck["meta"]["steps"], ck["meta"]["lr"]
+        sd = ck["brains"]
+        P0 = sd["log_std"].shape[0]
+        if P0 == 2:
+            P, brains = 2, Brains(2).to(dev)       # once forked, stay forked
+        elif P == 2:
+            print("forking the shared brain into red and blue")
+            sd = {k: v if k == "count" else v.repeat(2, *[1] * (v.dim() - 1)) for k, v in sd.items()}
+        brains.load_state_dict(sd)
+        opt_state = ck["opt"] if P0 == P else None
+        print(f"resumed at iteration {it0}, {steps/1e6:.0f}M steps")
+    opt = torch.optim.Adam(brains.parameters(), lr=lr, eps=1e-5)
+    if opt_state:
+        opt.load_state_dict(opt_state)
+    print(f"{P} brain(s), {actor_params(brains.state_dict())/1e3:.0f}k actor parameters each", flush=True)
+
+    N, T = a.envs, a.horizon
+    env = FightEnv(N, dev)
+    env.t = torch.randint(0, env.max_steps // 2, (N,), device=dev).float()
+
+    # The last quarter of envs face frozen snapshots: G groups, alternating side.
+    G = 8
+    ng = N // 4 // G
+    pool = sorted(out.glob("ckpt_*.pt"))
+    frozen = None
+    start = N - G * ng
+    rows = torch.arange(start, N, device=dev).view(G, ng)
+    side = torch.arange(G, device=dev) % 2
+    learn = torch.ones(N, 2, device=dev)
+
+    def draw_opponents():
+        picks = []
+        for g in range(G):
+            f = random.choice(pool[-4:] if random.random() < 0.5 else pool)
+            picks.append((torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2))
+        return stack_fighters(picks, dev)
+
+    pack = (lambda t: t.transpose(0, 1)) if P == 2 else (lambda t: t.transpose(0, 1).flatten(0, 1).unsqueeze(0))
+    unpack = (lambda t: t.transpose(0, 1)) if P == 2 else (lambda t: t.view(2, N, *t.shape[2:]).transpose(0, 1))
+    B = N * 2 // P
+    buf = dict(obs=torch.zeros(T, P, B, OBS_DIM, device=dev), act=torch.zeros(T, P, B, ACT_DIM, device=dev),
+               logp=torch.zeros(T, P, B, device=dev), val=torch.zeros(T + 1, P, B, device=dev),
+               rew=torch.zeros(T, P, B, device=dev), done=torch.zeros(T, P, B, device=dev))
+
+    def logp_of(mu, std, act):
+        return (-0.5 * ((act - mu) / std).square() - std.log() - 0.5 * math.log(2 * math.pi)).sum(-1)
+
+    log = open(out / "metrics.jsonl", "a")
+    t_start = time.time()
+    it = it0
+    try:
+        for it in range(it0 + 1, it0 + a.iters + 1):
+            t0 = time.time()
+            if pool and (frozen is None or it % 10 == 0):
+                frozen = draw_opponents()
+                learn[:] = 1
+                for g in range(G):
+                    learn[rows[g], g % 2] = 0
+            # shrink exploration so the fighters learn real swings, not lucky jitter
+            brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
+            stat = torch.zeros(13, device=dev)
+            with torch.no_grad():
+                for t in range(T):
+                    o = env.obs()
+                    po = pack(o)
+                    if t % 4 == 0:
+                        brains.update_norm(po)
+                    no = brains.norm(po)
+                    mu, std = brains.actor(no), brains.std()
+                    act = mu + std * torch.randn_like(mu)
+                    buf["obs"][t], buf["act"][t] = no, act
+                    buf["logp"][t] = logp_of(mu, std, act)
+                    buf["val"][t] = brains.critic(no).squeeze(-1)
+                    ea = unpack(act).clone()
+                    if frozen is not None:
+                        fo = o[rows, side[:, None].expand(G, ng)]
+                        ea[rows, side[:, None].expand(G, ng)] = frozen.act(fo, sample=False)
+                    r, d, info = env.step(ea)
+                    buf["rew"][t] = pack(r)
+                    buf["done"][t] = pack(d[:, None].float().expand(N, 2))
+                    main_d = d[:start].float()
+                    stat[0] += main_d.sum()
+                    stat[1] += (main_d * info["length"][:start]).sum()
+                    stat[2] += (main_d * info["won"][:start, 0]).sum()
+                    stat[3] += (main_d * info["won"][:start, 1]).sum()
+                    stat[4] += (main_d * info["fight_dmg"][:start].sum(-1)).sum()
+                    for k in range(1, 5):
+                        stat[4 + k] += (info["reason"][:start] == k).sum()
+                    fd = d[rows]
+                    fw = info["won"][rows]
+                    s_ = side[:, None].expand(G, ng)
+                    stat[9] += fd.sum()
+                    stat[10] += (fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1)).sum()
+                    stat[11] += (fd & fw.gather(-1, s_[..., None]).squeeze(-1)).sum()
+                    stat[12] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
+                    env.reset(d)
+                buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
+                adv = torch.zeros(T, P, B, device=dev)
+                g_ = 0
+                for t in reversed(range(T)):
+                    nt = 1 - buf["done"][t]
+                    delta = buf["rew"][t] + a.gamma * nt * buf["val"][t + 1] - buf["val"][t]
+                    g_ = delta + a.gamma * 0.95 * nt * g_
+                    adv[t] = g_
+                ret = adv + buf["val"][:T]
+                w = pack(learn)[None].expand(T, P, B)
+            t1 = time.time()
+
+            flat = lambda x: x.transpose(0, 1).flatten(1, 2)
+            F_ = {k: flat(v) for k, v in dict(obs=buf["obs"], act=buf["act"], logp=buf["logp"], adv=adv, ret=ret, w=w).items()}
+            with torch.no_grad():
+                sw = F_["w"].sum(1, keepdim=True)
+                m = (F_["adv"] * F_["w"]).sum(1, keepdim=True) / sw
+                sd_ = (((F_["adv"] - m).square() * F_["w"]).sum(1, keepdim=True) / sw).sqrt()
+                F_["adv"] = (F_["adv"] - m) / (sd_ + 1e-6)
+            M = T * B
+            mb = M // a.minibatches
+            kls, vls = [], []
+            for _ in range(a.epochs):
+                perm = torch.randperm(M, device=dev)
+                for i in range(a.minibatches):
+                    ix = perm[i * mb:(i + 1) * mb]
+                    s = {k: v[:, ix] for k, v in F_.items()}
+                    mu, std = brains.actor(s["obs"]), brains.std()
+                    lp = logp_of(mu, std, s["act"])
+                    lr_ = lp - s["logp"]
+                    ratio = lr_.clamp(-10, 10).exp()
+                    ww = s["w"] / s["w"].sum(1, keepdim=True)
+                    pg = -(torch.minimum(ratio * s["adv"], ratio.clamp(.8, 1.2) * s["adv"]) * ww).sum()
+                    v = brains.critic(s["obs"]).squeeze(-1)
+                    vl = ((v - s["ret"]).square() * ww).sum()
+                    bound = ((mu.abs() - 1.1).clamp_min(0).square().sum(-1) * ww).sum()
+                    loss = pg + 0.5 * vl - a.entropy * std.log().sum() + 0.01 * bound
+                    opt.zero_grad(set_to_none=True)
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(brains.parameters(), 1.0)
+                    opt.step()
+                    with torch.no_grad():
+                        kls.append((((ratio - 1) - lr_) * ww).sum() / P)
+                        vls.append(vl.detach() / P)
+                kl = torch.stack(kls[-a.minibatches:]).mean().item()
+                if kl > 0.02:
+                    lr = max(lr / 1.5, 2e-5)
+                elif kl < 0.006:
+                    lr = min(lr * 1.2, 1e-3)
+                for gr in opt.param_groups:
+                    gr["lr"] = lr
+                if kl > 0.04:
+                    break
+            if not math.isfinite(kl):
+                raise SystemExit("training diverged (non-finite KL); latest checkpoint is intact")
+
+            steps += N * 2 * T
+            c = stat.tolist()
+            e = max(c[0], 1)
+            dt = time.time() - t0
+            rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
+                       dmg=c[4] / e, **{REASONS[k]: c[4 + k] / e for k in range(1, 5)},
+                       vs_past=c[10] / max(c[10] + c[11], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
+                       speed=c[12], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
+            log.write(json.dumps(rec) + "\n")
+            log.flush()
+            if it % 10 == 0 or it <= it0 + 3:
+                print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s dmg {rec['dmg']:6.1f}  "
+                      f"blades {rec['blades']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
+                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
+                      f"{rec['sps']/1e3:.0f}k/s", flush=True)
+            meta = dict(iter=it, steps=steps, lr=lr, rivals=P == 2, seconds=rec["seconds"], dmg=rec["dmg"])
+            if it % a.save_every == 0 or it == it0 + 1:
+                f = out / f"ckpt_{it:06d}.pt"
+                save(f, brains, None, meta)
+                pool.append(f)
+                save(latest, brains, opt, meta)
+            if a.minutes and time.time() - t_start > a.minutes * 60:
+                break
+    except KeyboardInterrupt:
+        print("stopping")
+    if it > it0:
+        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, rivals=P == 2))
+        print(f"saved {latest}")
+
+
+if __name__ == "__main__":
+    main()

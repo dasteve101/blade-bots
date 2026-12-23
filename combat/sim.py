@@ -1,0 +1,558 @@
+"""Batched two-robot sword-fight physics in plain PyTorch.
+
+Every environment holds two robots made of 10 rigid bodies each, stored together
+as 20 bodies: red is 0..9, blue is 10..19. The solver is small-substep XPBD:
+joints are solved exactly per joint (3x3 systems) in three colours, contacts are
+solved Jacobi style. World is z-up; a robot at rest faces +x with +y to its left.
+Quaternions are (w, x, y, z).
+
+Blades are rigidly part of the forearms and feet are rigidly part of the shins,
+so there are no wrist or ankle joints to learn.
+"""
+import math
+import torch
+
+BODY_NAMES = ["pelvis", "torso", "uarm_l", "farm_l", "uarm_r", "farm_r",
+              "thigh_l", "shin_l", "thigh_r", "shin_r"]
+NB = 10
+NJ = 9
+ACT = 19            # actuated degrees of freedom per robot
+
+ARENA_R = 8.0
+TICK = 1 / 60       # joint targets change at this rate
+SUBSTEPS = 8
+H = TICK / SUBSTEPS
+CHUNK = 2           # the policy emits this many ticks of joint targets at once
+GRAV = 9.81
+MU_GROUND = 1.0
+MU_BODY = 0.3
+KPAIRS = 8          # robot-vs-robot contacts tracked per env
+MAX_HP = 100.0
+SMOOTH = 0.35        # joint targets ease toward the command, so jitter is no weapon
+HIT_SPEED = 3.5     # m/s below which a blade does nothing
+HIT_DAMAGE = 0.5    # hp per m/s above that, times the body part multiplier
+HIT_COOLDOWN = 0.5  # seconds before the same blade can score again
+
+# ---------------------------------------------------------------- robot model
+# centre of mass of each body in the rest pose
+COM = [[0, 0, .97], [0, 0, 1.30],
+       [0, .24, 1.31], [.02, .24, .98], [0, -.24, 1.31], [.02, -.24, .98],
+       [0, .11, .71], [.01, .11, .28], [0, -.11, .71], [.01, -.11, .28]]
+MASS = [10., 20., 2.5, 2.5, 2.5, 2.5, 7., 4.5, 7., 4.5]
+# diagonal body inertia, slightly inflated along thin axes for solver stability
+INERTIA = [[.10, .08, .10], [.45, .40, .25],
+           [.030, .030, .012], [.075, .075, .015], [.030, .030, .012], [.075, .075, .015],
+           [.12, .12, .035], [.085, .09, .025], [.12, .12, .035], [.085, .09, .025]]
+
+FOOT_PITCH = 0.2    # shin leans forward this much when the foot is flat
+HAND = [0, .24, .87]
+BLADE_LEN = 0.80
+BLADE_TILT = 0.6    # blade tips forward of the forearm axis
+
+# parent, child, anchor, lo(xyz), hi(xyz), default(xyz), kp, kd, max torque
+_J = [
+    (0, 1, [0, 0, 1.08], [-.4, -.35, -.7], [.4, .8, .7], [0, .08, 0], 500, 30, 220),
+    (1, 2, [0, .24, 1.45], [-.3, -2.1, -.8], [1.4, .8, .8], [.25, -.5, 0], 150, 8, 90),
+    (2, 3, [0, .24, 1.16], [0, -2.2, 0], [0, 0, 0], [0, -1.1, 0], 110, 5, 70),
+    (1, 4, [0, -.24, 1.45], [-1.4, -2.1, -.8], [.3, .8, .8], [-.25, -.5, 0], 150, 8, 90),
+    (4, 5, [0, -.24, 1.16], [0, -2.2, 0], [0, 0, 0], [0, -1.1, 0], 110, 5, 70),
+    (0, 6, [0, .11, .92], [-.35, -1.7, -.5], [.8, .5, .5], [.06, -.2, 0], 500, 30, 220),
+    (6, 7, [0, .11, .50], [0, 0, 0], [0, 2.1, 0], [0, .4, 0], 450, 25, 220),
+    (0, 8, [0, -.11, .92], [-.8, -1.7, -.5], [.35, .5, .5], [-.06, -.2, 0], 500, 30, 220),
+    (8, 9, [0, -.11, .50], [0, 0, 0], [0, 2.1, 0], [0, .4, 0], 450, 25, 220),
+]
+COLORS = [[1, 5], [3, 7], [0, 2, 4, 6, 8]]   # no body appears twice in a colour
+
+
+def _foot(x, y, side):
+    """Foot corner in the rest pose (foot is pitched toes-up relative to the shin)."""
+    ax, az = 0.0, 0.08
+    dx, dz = x, -0.08
+    c, s = math.cos(-FOOT_PITCH), math.sin(-FOOT_PITCH)
+    return [ax + c * dx + s * dz, side * .11 + y, az - s * dx + c * dz]
+
+
+def _blade_tip(side):
+    return [HAND[0] + BLADE_LEN * math.sin(BLADE_TILT), side * HAND[1],
+            HAND[2] - BLADE_LEN * math.cos(BLADE_TILT)]
+
+
+# ground contact spheres: body, rest-pose point, radius
+_GROUND = []
+for side, b in ((1, 7), (-1, 9)):
+    for fx in (-.10, .20):
+        for fy in (-.065, .065):
+            _GROUND.append((b, _foot(fx, fy, side), 0.0))
+N_FOOT_PTS = len(_GROUND)
+_GROUND += [(0, [0, 0, .95], .13), (1, [0, 0, 1.36], .16), (1, [0, 0, 1.68], .12)]
+for side, bu, bf, bs in ((1, 2, 3, 7), (-1, 4, 5, 9)):
+    _GROUND += [(bu, [0, side * .24, 1.16], .05), (bf, [0, side * .24, .89], .05),
+                (bs, [0, side * .11, .50], .06)]
+
+# collision capsules: body, end a, end b, radius, damage multiplier
+_CAPS = [
+    (3, HAND, _blade_tip(1), .02, 0.), (5, [0, -.24, .87], _blade_tip(-1), .02, 0.),
+    (0, [0, -.07, .97], [0, .07, .97], .13, 1.0),
+    (1, [0, 0, 1.18], [0, 0, 1.42], .17, 1.2),
+    (1, [0, 0, 1.66], [0, 0, 1.70], .12, 2.0),
+]
+for side, bu, bf, bt, bs in ((1, 2, 3, 6, 7), (-1, 4, 5, 8, 9)):
+    _CAPS += [(bu, [0, side * .24, 1.43], [0, side * .24, 1.18], .06, .6),
+              (bf, [0, side * .24, 1.16], [0, side * .24, .89], .05, .5),
+              (bt, [0, side * .11, .90], [0, side * .11, .54], .08, .7),
+              (bs, [0, side * .11, .50], [0, side * .11, .10], .06, .6)]
+NC = len(_CAPS)
+
+# ---------------------------------------------------------------- small maths
+
+
+def cross(a, b):
+    ax, ay, az = a.unbind(-1)
+    bx, by, bz = b.unbind(-1)
+    return torch.stack((ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx), -1)
+
+
+def qmul(a, b):
+    aw, ax, ay, az = a.unbind(-1)
+    bw, bx, by, bz = b.unbind(-1)
+    return torch.stack((aw * bw - ax * bx - ay * by - az * bz,
+                        aw * bx + ax * bw + ay * bz - az * by,
+                        aw * by - ax * bz + ay * bw + az * bx,
+                        aw * bz + ax * by - ay * bx + az * bw), -1)
+
+
+def qconj(q):
+    w, x, y, z = q.unbind(-1)
+    return torch.stack((w, -x, -y, -z), -1)
+
+
+def qrot(q, v):
+    w, u = q[..., :1], q[..., 1:]
+    t = 2 * cross(u, v)
+    return v + w * t + cross(u, t)
+
+
+def qnorm(q):
+    return q / q.square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
+
+
+def qvec2(q):
+    """Twice the vector part, on the short way round: ~rotation vector."""
+    return 2 * q[..., 1:] * torch.where(q[..., :1] < 0, -1.0, 1.0)
+
+
+def rotvec(q):
+    s = torch.where(q[..., :1] < 0, -1.0, 1.0)
+    v = q[..., 1:] * s
+    n = v.square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
+    return v * (2 * torch.atan2(n, q[..., :1] * s) / n)
+
+
+def qexp(r):
+    a = r.square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
+    return torch.cat((torch.cos(a / 2), r * (torch.sin(a / 2) / a)), -1)
+
+
+def qapply(q, d):
+    """Rotate q by the small world-frame rotation d."""
+    return qnorm(q + 0.5 * qmul(torch.cat((torch.zeros_like(d[..., :1]), d), -1), q))
+
+
+def qmat(q):
+    w, x, y, z = q.unbind(-1)
+    return torch.stack((1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+                        2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+                        2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)),
+                       -1).unflatten(-1, (3, 3))
+
+
+# symmetric 3x3 matrices are stored as (xx, xy, xz, yy, yz, zz)
+def sym_from(R, d):
+    """R diag(d) R^T"""
+    a, b, c = R.unbind(-2)
+    ad, bd = a * d, b * d
+    return torch.stack(((ad * a).sum(-1), (ad * b).sum(-1), (ad * c).sum(-1),
+                        (bd * b).sum(-1), (bd * c).sum(-1), (c * d * c).sum(-1)), -1)
+
+
+def sym_mul(S, v):
+    xx, xy, xz, yy, yz, zz = S.unbind(-1)
+    x, y, z = v.unbind(-1)
+    return torch.stack((xx * x + xy * y + xz * z, xy * x + yy * y + yz * z,
+                        xz * x + yz * y + zz * z), -1)
+
+
+def sym_solve(S, v):
+    a, b, c, d, e, f = S.unbind(-1)
+    A, B, C = d * f - e * e, c * e - b * f, b * e - c * d
+    det = a * A + b * B + c * C
+    D, E, F = a * f - c * c, b * c - a * e, a * d - b * b
+    return sym_mul(torch.stack((A, B, C, D, E, F), -1), v) / det.unsqueeze(-1)
+
+
+def sym_conj(S, R):
+    """R^T S R"""
+    c0, c1, c2 = R.unbind(-1)
+    s0, s1, s2 = sym_mul(S, c0), sym_mul(S, c1), sym_mul(S, c2)
+    return torch.stack(((c0 * s0).sum(-1), (c0 * s1).sum(-1), (c0 * s2).sum(-1),
+                        (c1 * s1).sum(-1), (c1 * s2).sum(-1), (c2 * s2).sum(-1)), -1)
+
+
+def sym_skew(S, r):
+    """[r]x S [r]x^T : how a point at offset r yields to a force."""
+    x, y, z = r.unbind(-1)
+    o = torch.zeros_like(x)
+    k0, k1, k2 = torch.stack((o, -z, y), -1), torch.stack((z, o, -x), -1), torch.stack((-y, x, o), -1)
+    s0, s1, s2 = sym_mul(S, k0), sym_mul(S, k1), sym_mul(S, k2)
+    return torch.stack(((k0 * s0).sum(-1), (k0 * s1).sum(-1), (k0 * s2).sum(-1),
+                        (k1 * s1).sum(-1), (k1 * s2).sum(-1), (k2 * s2).sum(-1)), -1)
+
+
+def seg_seg(p1, q1, p2, q2):
+    """Closest points between segments p1q1 and p2q2."""
+    d1, d2, r = q1 - p1, q2 - p2, p1 - p2
+    a = d1.square().sum(-1).clamp_min(1e-8)
+    e = d2.square().sum(-1).clamp_min(1e-8)
+    f, c, b = (d2 * r).sum(-1), (d1 * r).sum(-1), (d1 * d2).sum(-1)
+    s = ((b * f - c * e) / (a * e - b * b).clamp_min(1e-8)).clamp(0, 1)
+    t = ((b * s + f) / e).clamp(0, 1)
+    s = ((b * t - c) / a).clamp(0, 1)
+    return p1 + d1 * s.unsqueeze(-1), p2 + d2 * t.unsqueeze(-1)
+
+
+def dot(a, b):
+    return (a * b).sum(-1, keepdim=True)
+
+
+def take(t, idx):
+    return torch.gather(t, 1, idx.unsqueeze(-1).expand(-1, -1, t.shape[-1]))
+
+
+# ---------------------------------------------------------------- simulator
+
+
+class Sim:
+    """State tensors have shape (n, 20, ...)."""
+
+    def __init__(self, n, device, compile=True):
+        self.n, self.device = n, device
+        T = lambda a: torch.tensor(a, dtype=torch.float32, device=device)
+        L = lambda a: torch.tensor(a, dtype=torch.long, device=device)
+        com = T(COM)
+        self.com = com
+        self.im = (1 / T(MASS)).repeat(2).view(1, 20, 1)
+        self.I = T(INERTIA).repeat(2, 1).unsqueeze(0)
+        self.iI = 1 / self.I
+        self.grav = T([0, 0, -GRAV * H])
+
+        pa, ch = [j[0] for j in _J], [j[1] for j in _J]
+        anchor = T([j[2] for j in _J])
+        self.jlo, self.jhi, self.jdef = (T([j[k] for j in _J]) for k in (3, 4, 5))
+        la, lb = anchor - com[pa], anchor - com[ch]
+        free = self.jhi > self.jlo                       # (9,3) actuated axes
+        self.act_idx = L([j * 3 + a for j in range(NJ) for a in range(3) if free[j, a]])
+        assert len(self.act_idx) == ACT
+        self.alo, self.ahi, self.adef = (t.flatten()[self.act_idx] for t in (self.jlo, self.jhi, self.jdef))
+        self.jpar, self.jch = L(pa), L(ch)
+        self.colors = []
+        for c in COLORS:
+            both = lambda t: t[c].repeat(2, 1).unsqueeze(0)
+            gains = T([[_J[j][6], _J[j][7], _J[j][8]] for j in c]).repeat(2, 1).unsqueeze(0)
+            self.colors.append(dict(
+                a=L([_J[j][0] for j in c] + [_J[j][0] + NB for j in c]),
+                b=L([_J[j][1] for j in c] + [_J[j][1] + NB for j in c]),
+                j=L(c + [j + NJ for j in c]),
+                la=both(la), lb=both(lb), lo=both(self.jlo), hi=both(self.jhi),
+                kp=gains[..., :1], kd=gains[..., 1:2], tau=gains[..., 2:]))
+
+        gb = [g[0] for g in _GROUND]
+        self.ng = len(gb)
+        self.gbody = L(gb + [b + NB for b in gb])
+        self.gloc = (T([g[1] for g in _GROUND]) - com[gb]).repeat(2, 1).unsqueeze(0)
+        self.grad = T([g[2] for g in _GROUND]).repeat(2).view(1, -1, 1)
+        cb = [c[0] for c in _CAPS]
+        self.cbody = L(cb)
+        self.ca = (T([c[1] for c in _CAPS]) - com[cb]).unsqueeze(0)
+        self.cb = (T([c[2] for c in _CAPS]) - com[cb]).unsqueeze(0)
+        self.crad = T([c[3] for c in _CAPS])
+        self.cdmg = T([c[4] for c in _CAPS])
+        self.tip_loc = self.cb[:, :2]
+        self.hand_loc = self.ca[:, :2]
+        self.head_loc = T([0, 0, 1.68]) - com[1]
+
+        self.stand_x, self.stand_q = self._stand_pose()
+        z = lambda *s: torch.zeros(n, *s, device=device)
+        self.x, self.q, self.v, self.w = z(20, 3), z(20, 4), z(20, 3), z(20, 3)
+        self.q[..., 0] = 1
+        self.hp, self.cool, self.down = z(2), z(2, 2), z(2)
+        self.hp += MAX_HP
+        self.foot = z(2, 2)
+        self.target = self.adef.expand(n, 2, ACT).clone()
+        self._sub = torch.compile(self._substep, dynamic=False) if compile else self._substep
+        self._bp = torch.compile(self._broadphase, dynamic=False) if compile else self._broadphase
+
+    # -- poses -----------------------------------------------------------
+    def fk(self, targets, root_x, root_q):
+        """Body poses for joint rotation vectors (m,9,3) under a root pose."""
+        xs, qs = [None] * NB, [None] * NB
+        xs[0], qs[0] = root_x, root_q
+        for j, jt in enumerate(_J):
+            p, c = jt[0], jt[1]
+            anc = torch.tensor(jt[2], device=self.device, dtype=torch.float32)
+            qs[c] = qmul(qs[p], qexp(targets[:, j]))
+            xs[c] = xs[p] + qrot(qs[p], (anc - self.com[p]).expand_as(root_x)) \
+                - qrot(qs[c], (anc - self.com[c]).expand_as(root_x))
+        return torch.stack(xs, 1), torch.stack(qs, 1)
+
+    def _stand_pose(self):
+        q0 = torch.tensor([[1., 0, 0, 0]], device=self.device)
+        x, q = self.fk(self.jdef.unsqueeze(0), torch.zeros(1, 3, device=self.device), q0)
+        g = x[:, self.gbody[:N_FOOT_PTS]] + qrot(q[:, self.gbody[:N_FOOT_PTS]], self.gloc[:, :N_FOOT_PTS])
+        x = x - torch.tensor([0, 0, 1.], device=self.device) * g[..., 2].min()
+        return x[0], q[0]
+
+    def reset(self, mask, noise=1.0):
+        """Respawn the masked envs: robots face each other at a random spot."""
+        n, d = self.n, self.device
+        gap = 1.6 + 5.0 * torch.rand(n, device=d) ** 1.5 * noise + (1 - noise) * 1.4
+        ang = torch.rand(n, device=d) * 2 * math.pi
+        room = ARENA_R - 0.8 - gap / 2
+        rad, th = room * torch.rand(n, device=d).sqrt() * noise, torch.rand(n, device=d) * 2 * math.pi
+        cen = torch.stack((rad * torch.cos(th), rad * torch.sin(th)), -1)
+        axis = torch.stack((torch.cos(ang), torch.sin(ang)), -1)
+        pos = torch.stack((cen - axis * gap[:, None] / 2, cen + axis * gap[:, None] / 2), 1)
+        yaw = torch.stack((ang, ang + math.pi), 1) + noise * 0.5 * torch.randn(n, 2, device=d)
+        o = torch.zeros_like(yaw)
+        qy = torch.stack((torch.cos(yaw / 2), o, o, torch.sin(yaw / 2)), -1)[:, :, None].expand(-1, -1, NB, -1)
+        x = qrot(qy, self.stand_x.expand(n, 2, NB, 3))
+        x = x + torch.cat((pos, o[..., None]), -1)[:, :, None]
+        q = qmul(qy, self.stand_q.expand(n, 2, NB, 4))
+        m = mask.view(n, 1, 1)
+        self.x = torch.where(m, x.flatten(1, 2), self.x)
+        self.q = torch.where(m, q.flatten(1, 2), self.q)
+        kick = torch.randn(n, 2, 1, 3, device=d).expand(-1, -1, NB, -1).flatten(1, 2) * 0.25 * noise
+        self.v = torch.where(m, kick, self.v)
+        self.w = torch.where(m, 0.0, self.w)
+        self.target = torch.where(m, self.adef, self.target)
+        self.cool = torch.where(m, 0.0, self.cool)
+        m = mask.view(n, 1)
+        self.hp = torch.where(m, MAX_HP, self.hp)
+        self.down = torch.where(m, 0.0, self.down)
+
+    def action_to_target(self, a):
+        """[-1,1] action -> joint angles; 0 is the guard stance."""
+        a = a.clamp(-1, 1)
+        return self.adef + torch.where(a > 0, a * (self.ahi - self.adef), a * (self.adef - self.alo))
+
+    # -- physics ---------------------------------------------------------
+    def _caps_world(self, x, q):
+        n = x.shape[0]
+        bi = torch.cat((self.cbody, self.cbody + NB))
+        X, Q = x[:, bi], q[:, bi]
+        a = X + qrot(Q, self.ca.repeat(1, 2, 1).expand(n, -1, -1))
+        b = X + qrot(Q, self.cb.repeat(1, 2, 1).expand(n, -1, -1))
+        return a, b
+
+    def _broadphase(self, x, q, v):
+        """Pick the KPAIRS closest red/blue capsule pairs."""
+        n = x.shape[0]
+        a, b = self._caps_world(x, q)
+        ex = lambda t: t[:, :NC, None].expand(n, NC, NC, 3)
+        ey = lambda t: t[:, None, NC:].expand(n, NC, NC, 3)
+        p, r = seg_seg(ex(a), ex(b), ey(a), ey(b))
+        dist = (p - r).square().sum(-1).clamp_min(1e-12).sqrt() - self.crad[:, None] - self.crad[None]
+        return dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices
+
+    def _substep(self, x, q, v, w, qt, pairs, best, bestp, clash, clashp):
+        n = x.shape[0]
+        # integrate
+        x0, q0 = x, q
+        v = v + self.grav
+        wl = qrot(qconj(q), w)
+        wl = wl - H * self.iI * cross(wl, self.I * wl)
+        w = qrot(q, wl)
+        x = x + H * v
+        q = qapply(q, H * w)
+        iIw = sym_from(qmat(q), self.iI.expand(n, -1, -1))
+        up = torch.zeros_like(x[:, :1]) + self.grav.new_tensor([0., 0., 1.])
+
+        # robot-vs-robot contacts
+        ia = torch.div(pairs, NC, rounding_mode="floor")
+        ib = pairs - ia * NC
+        ba, bb = self.cbody[ia], self.cbody[ib] + NB
+        loc = lambda t, i: t[0][i]
+        Xa, Xb, Qa, Qb = take(x, ba), take(x, bb), take(q, ba), take(q, bb)
+        pa, pb = seg_seg(Xa + qrot(Qa, loc(self.ca, ia)), Xa + qrot(Qa, loc(self.cb, ia)),
+                         Xb + qrot(Qb, loc(self.ca, ib)), Xb + qrot(Qb, loc(self.cb, ib)))
+        d = pa - pb
+        dist = d.square().sum(-1, keepdim=True).clamp_min(1e-10).sqrt()
+        nrm = d / dist
+        depth = (self.crad[ia] + self.crad[ib]).unsqueeze(-1) - dist
+        hit = depth > 0
+        ra, rb = pa - Xa, pb - Xb
+        va = take(v, ba) + cross(take(w, ba), ra)
+        vb = take(v, bb) + cross(take(w, bb), rb)
+        rel = va - vb
+        speed = rel.square().sum(-1).clamp_min(1e-12).sqrt()
+        Sa, Sb, ma, mb = take(iIw, ba), take(iIw, bb), take(self.im.expand(n, -1, -1), ba), take(self.im.expand(n, -1, -1), bb)
+
+        def resp(dirn):
+            ca_, cb_ = cross(ra, dirn), cross(rb, dirn)
+            return ma + mb + dot(ca_, sym_mul(Sa, ca_)) + dot(cb_, sym_mul(Sb, cb_))
+        lam = torch.where(hit, depth.clamp(max=6 * H), 0.0) / resp(nrm)
+        slip = rel - dot(rel, nrm) * nrm
+        sl = slip.square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
+        tdir = slip / sl
+        lt = torch.minimum(sl * H / resp(tdir), MU_BODY * lam)
+        P = lam * nrm - lt * tdir
+        cnt = torch.zeros_like(x[..., :1]).scatter_add(1, ba.unsqueeze(-1), hit.float()) \
+            .scatter_add(1, bb.unsqueeze(-1), hit.float()).clamp_min(1)
+        P = P / torch.maximum(take(cnt, ba), take(cnt, bb))
+        e3 = lambda i: i.unsqueeze(-1).expand(-1, -1, 3)
+        x = x.scatter_add(1, e3(ba), ma * P).scatter_add(1, e3(bb), -mb * P)
+        dth = torch.zeros_like(x).scatter_add(1, e3(ba), sym_mul(Sa, cross(ra, P))) \
+            .scatter_add(1, e3(bb), -sym_mul(Sb, cross(rb, P)))
+
+        # blade hits: slots are red-left, red-right, blue-left, blue-right
+        h = hit.squeeze(-1)
+        a_blade, b_blade = ia < 2, ib < 2
+        slot = torch.stack((h & ~b_blade & (ia == 0), h & ~b_blade & (ia == 1),
+                            h & ~a_blade & (ib == 0), h & ~a_blade & (ib == 1)), 1)
+        mult = torch.maximum(self.cdmg[ia], self.cdmg[ib])
+        score = torch.where(slot, ((speed - HIT_SPEED).clamp(0, 12) * mult).unsqueeze(1), 0.0)
+        s, k = score.max(-1)
+        newp = take(pa, k)
+        bestp = torch.where((s > best).unsqueeze(-1), newp, bestp)
+        best = torch.maximum(best, s)
+        cs, ck = torch.where(h & a_blade & b_blade, speed, 0.0).max(-1, keepdim=True)
+        clashp = torch.where(cs > clash, take(pa, ck).squeeze(1), clashp)
+        clash = torch.maximum(clash, cs)
+
+        # ground contacts
+        gx, gq = x[:, self.gbody], q[:, self.gbody]
+        r = qrot(gq, self.gloc.expand(n, -1, -1))
+        p = gx + r
+        on = (p[..., :2].square().sum(-1, keepdim=True) < ARENA_R ** 2) & (p[..., 2:] > -0.25)
+        r = r - up * self.grad
+        depth = self.grad - p[..., 2:]
+        touch = on & (depth > 0)
+        gim, gI = self.im[:, self.gbody], iIw[:, self.gbody]
+        rn = cross(r, up.expand_as(r))
+        ln = torch.where(touch, depth.clamp(max=8 * H), 0.0) / (gim + dot(rn, sym_mul(gI, rn)))
+        prev = x0[:, self.gbody] + qrot(q0[:, self.gbody], self.gloc.expand(n, -1, -1))
+        mv = (p - prev) * self.grav.new_tensor([1., 1., 0.])
+        ml = mv.square().sum(-1, keepdim=True).clamp_min(1e-14).sqrt()
+        td = mv / ml
+        rt = cross(r, td)
+        lt = torch.minimum(ml / (gim + dot(rt, sym_mul(gI, rt))), MU_GROUND * ln)
+        P = ln * up - lt * td
+        cnt = torch.zeros_like(x[..., :1]).index_add(1, self.gbody, touch.float()).clamp_min(1)
+        P = P / cnt[:, self.gbody]
+        x = x.index_add(1, self.gbody, gim * P)
+        dth = dth.index_add(1, self.gbody, sym_mul(gI, cross(r, P)))
+        q = qapply(q, dth)
+        t = touch.float().view(n, 2, self.ng)
+        foot = torch.stack((t[..., :4].amax(-1), t[..., 4:8].amax(-1)), -1)
+
+        # joints
+        for c in self.colors:
+            a, b = c["a"], c["b"]
+            qa, qb = q[:, a], q[:, b]
+            Sa, Sb, ma, mb = iIw[:, a], iIw[:, b], self.im[:, a], self.im[:, b]
+            rq = qmul(qconj(qa), qb)
+            rq0 = qmul(qconj(q0[:, a]), q0[:, b])
+            rv = rotvec(rq)
+            lim = torch.minimum(torch.maximum(rv, c["lo"]), c["hi"])
+            out = (rv - lim).abs() > 1e-6
+            tgt = torch.where(out, lim, qt[:, c["j"]])
+            err = qvec2(qmul(rq, qconj(qexp(tgt))))
+            dq = qvec2(qmul(rq, qconj(rq0)))
+            kp = torch.where(out, 4000.0, c["kp"]) * H * H
+            kd = torch.where(out, 20.0, c["kd"]) * H
+            tau = torch.where(out, 1500.0, c["tau"]) * H * H
+            Ra = qmat(qa)
+            W = sym_conj(Sa + Sb, Ra)
+            g = 1 / (kp + kd)
+            o = torch.zeros_like(g[..., 0])
+            W = W + torch.stack((g[..., 0], o, o, g[..., 1], o, g[..., 2]), -1)
+            l = sym_solve(W, -(kp * err + kd * dq) * g)
+            l = torch.maximum(torch.minimum(l, tau), -tau)
+            lw = (Ra * l.unsqueeze(-2)).sum(-1)
+            qa = qapply(qa, -sym_mul(Sa, lw))
+            qb = qapply(qb, sym_mul(Sb, lw))
+            # ball-and-socket position
+            ra, rb = qrot(qa, c["la"].expand(n, -1, -1)), qrot(qb, c["lb"].expand(n, -1, -1))
+            xa, xb = x[:, a], x[:, b]
+            C = xb + rb - xa - ra
+            K = sym_skew(Sa, ra) + sym_skew(Sb, rb)
+            m = (ma + mb).squeeze(-1).expand_as(o)
+            K = K + torch.stack((m, o, o, m, o, m), -1)
+            P = -sym_solve(K, C)
+            x = x.index_copy(1, a, xa - ma * P).index_copy(1, b, xb + mb * P)
+            q = q.index_copy(1, a, qapply(qa, -sym_mul(Sa, cross(ra, P)))) \
+                .index_copy(1, b, qapply(qb, sym_mul(Sb, cross(rb, P))))
+
+        v = ((x - x0) / H).clamp(-25, 25) * 0.9998
+        w = (qvec2(qmul(q, qconj(q0))) / H).clamp(-45, 45) * 0.9995
+        return x, q, v, w, best, bestp, clash, clashp, foot
+
+    def tick(self, target):
+        """Advance 1/60 s with joint targets (n,2,19). Returns per-tick events."""
+        n = self.n
+        target = self.target + SMOOTH * (target - self.target)
+        self.target = target
+        qt = torch.zeros(n, 2, NJ * 3, device=self.device)
+        qt[..., self.act_idx] = target
+        qt = qt.view(n, 2 * NJ, 3)
+        x, q, v, w = self.x, self.q, self.v, self.w
+        pairs = self._bp(x, q, v)
+        best = torch.zeros(n, 4, device=self.device)
+        bestp = torch.zeros(n, 4, 3, device=self.device)
+        clash, clashp = torch.zeros(n, 1, device=self.device), torch.zeros(n, 3, device=self.device)
+        foot = 0
+        for _ in range(SUBSTEPS):
+            x, q, v, w, best, bestp, clash, clashp, f = self._sub(
+                x, q, v, w, qt, pairs, best, bestp, clash, clashp)
+            foot = foot + f
+        self.x, self.q, self.v, self.w = x, q, v, w
+        self.foot = (foot > 0).float()
+
+        best = best.view(n, 2, 2)
+        live = (self.cool <= 0) & (best > 0)
+        dmg = torch.where(live, HIT_DAMAGE * best, 0.0)            # by attacker, by blade
+        self.cool = torch.where(live, HIT_COOLDOWN, (self.cool - TICK).clamp_min(0))
+        self.hp = (self.hp - dmg.sum(-1).flip(1)).clamp_min(0)
+
+        head = self.head()
+        X = x.view(n, 2, NB, 3)
+        low = (X[:, :, 0, 2] < 0.5) | (X[:, :, 1, 2] < 0.75) | (head[..., 2] < 0.9)
+        self.down = torch.where(low, self.down + TICK, 0.0)
+        return dict(dmg=dmg, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp)
+
+    # -- queries ---------------------------------------------------------
+    def robots(self):
+        n = self.n
+        return (self.x.view(n, 2, NB, 3), self.q.view(n, 2, NB, 4),
+                self.v.view(n, 2, NB, 3), self.w.view(n, 2, NB, 3))
+
+    def head(self):
+        X, Q, _, _ = self.robots()
+        return X[:, :, 1] + qrot(Q[:, :, 1], self.head_loc.expand(self.n, 2, 3))
+
+    def blades(self):
+        """Hand and tip positions, (n, 2, 2, 3) each."""
+        X, Q, _, _ = self.robots()
+        f = self.cbody[:2]
+        e = (self.n, 2, 2, 3)
+        return (X[:, :, f] + qrot(Q[:, :, f], self.hand_loc.unsqueeze(0).expand(*e)),
+                X[:, :, f] + qrot(Q[:, :, f], self.tip_loc.unsqueeze(0).expand(*e)))
+
+    def joint_error(self):
+        """Largest joint separation in metres: a solver health check."""
+        X, Q, _, _ = self.robots()
+        la = torch.stack([torch.tensor(j[2], device=self.device) - self.com[j[0]] for j in _J])
+        lb = torch.stack([torch.tensor(j[2], device=self.device) - self.com[j[1]] for j in _J])
+        e = (self.n, 2, NJ, 3)
+        pa = X[:, :, self.jpar] + qrot(Q[:, :, self.jpar], la.expand(*e))
+        pb = X[:, :, self.jch] + qrot(Q[:, :, self.jch], lb.expand(*e))
+        return (pa - pb).norm(dim=-1)

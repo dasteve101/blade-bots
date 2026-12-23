@@ -1,0 +1,69 @@
+# Blade Bots
+
+Two humanoid robots with a blade in each hand learn to fight on a disc in the
+void. They learn only by reinforcement learning against themselves: no motion
+capture, no scripted moves. You watch in the browser.
+
+**Play it: https://dasteve101.github.io/blade-bots/**
+
+## Setup
+
+Watching the link above needs only a browser. To train, you need Python 3.12
+and a GPU that PyTorch supports. For AMD on Linux:
+
+    python3 -m venv .venv
+    .venv/bin/pip install torch==2.9.1 --index-url https://download.pytorch.org/whl/rocm6.4
+    .venv/bin/pip install numpy aiohttp
+
+Then:
+
+    ./run.sh train                 # learn on the GPU; Ctrl-C to stop, run again to resume
+    ./run.sh train --rivals        # fork the shared brain into separate red and blue brains
+    ./run.sh watch                 # then open http://127.0.0.1:8666
+    ./run.sh export                # static site in dist/, no Python needed
+    ./run.sh check                 # physics tests, and browser port vs Python
+
+You can train and watch at the same time. Each new fight loads the newest brain.
+
+## Watching
+
+Click to capture the mouse, then fly with WASD, Space/C for up/down, Shift for
+speed. N new fight, P pause, F slow motion, O auto camera, V pixel size, H HUD,
+K sound, M menu. In the menu you can pit any generation against any other.
+
+## Rules
+
+- 100 HP. A blade does damage when it meets the other body at more than 3.5 m/s;
+  faster hits and head hits hurt more. Each blade can score twice a second at most.
+- You also lose by falling off the edge or by staying down on the floor.
+
+## How it works
+
+| File | Role |
+|---|---|
+| `combat/sim.py` | Rigid-body physics for thousands of fights at once, in PyTorch |
+| `combat/env.py` | What a robot sees, the rules, the rewards |
+| `combat/policy.py` | The brains: 243 inputs, two layers of 256, 38 outputs (138k weights) |
+| `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
+| `combat/export.py`, `combat/serve.py` | Checkpoints to browser files |
+| `web/sim.js` | The same physics and rules for one fight, in JavaScript |
+| `web/brain.js` | Runs both brains in a WebGPU compute shader (CPU if unavailable) |
+| `web/world.js`, `web/hud.js`, `web/main.js` | Rendering, HUD, camera, playback |
+
+Each robot has 10 rigid bodies and 19 driven joint axes. Blades are part of the
+forearms and feet are part of the shins, so there are no wrists or ankles to
+learn. A brain sees the positions, joint angles and velocities of its own body,
+the opponent's body and blades, both health bars and the edge of the disc. It
+runs 30 times a second and outputs a batch of two joint targets, one for each
+60 Hz tick.
+
+If you change the physics or rules in Python, change `web/sim.js` to match and
+run `./run.sh check`. Robot dimensions and constants are shared automatically.
+
+## Notes
+
+- `run.sh` sets `HSA_OVERRIDE_GFX_VERSION=10.3.0`, which the RX 6700 XT needs
+  under ROCm.
+- Training may use at most 10% of GPU memory (`--vram`). The first start after
+  a physics change compiles for a minute or two.
+- WebGPU needs `localhost` or HTTPS.
