@@ -327,7 +327,8 @@ async function loadState() {
   if (!pick.run || !runs[pick.run]) pick.run = runs[s.default] ? s.default : list[0] ?? s.default;
   fill($("run"), list.map((r) => [r, r]), pick.run);
   const c = (runs[pick.run]?.ckpts ?? []).slice().reverse().map((n) => [n, "Generation " + Number(n.slice(5))]);
-  for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], [CROUCHER, "Croucher (scripted)"], ...c], pick[k]);
+  const extra = runs[pick.run]?.latest === false ? [] : [[CROUCHER, "Croucher (scripted)"]];      // a training partner, not in the published copy
+  for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], ...extra, ...c], pick[k]);
   chart(runs[pick.run]?.metrics ?? []);
 }
 function fill(sel, opts, value) {
