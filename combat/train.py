@@ -18,6 +18,7 @@ from .env import FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import Brains, actor_params, stack_fighters
 
 
+FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
 ASSIST = 0.9         # get-up harness at the start, as a share of body weight: enough to lift a limp robot
 
 
@@ -39,6 +40,8 @@ def main():
     ap.add_argument("--until", type=int, default=0, help="stop at this generation")
     ap.add_argument("--minutes", type=float, default=0, help="stop after this long (0 = until Ctrl-C)")
     ap.add_argument("--rivals", action="store_true", help="separate red and blue networks")
+    ap.add_argument("--spread", type=float, default=0.3, help="size of an untrained brain's random commands")
+    ap.add_argument("--bound", type=float, default=0.03, help="pull on commands beyond the joint range")
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--entropy", type=float, default=0.0005)
@@ -60,12 +63,13 @@ def main():
     latest = out / "latest.pt"
 
     P = 2 if a.rivals else 1
-    it0, steps, lr, opt_state, assist = 0, 0, a.lr, None, ASSIST
-    brains = Brains(P).to(dev)
+    it0, steps, lr, opt_state, assist, lesson = 0, 0, a.lr, None, ASSIST, 1
+    brains = Brains(P, a.spread).to(dev)
     if latest.exists() and not a.fresh:
         ck = torch.load(latest, map_location=dev, weights_only=True)
         it0, steps, lr = ck["meta"]["iter"], ck["meta"]["steps"], ck["meta"]["lr"]
         assist = ck["meta"].get("assist", ASSIST)
+        lesson = ck["meta"].get("lesson", 1)
         sd = ck["brains"]
         P0 = sd["log_std"].shape[0]
         if P0 == 2:
@@ -83,7 +87,15 @@ def main():
 
     N, T = a.envs, a.horizon
     env = FightEnv(N, dev)
-    env.sim.assist_max = assist
+    full_rules = env.down_limit, env.sim.odd_start, env.sim.practice
+
+    def set_lesson(n):
+        """1: stay on your feet. 2: fight. 3: the real rules, awkward starts and the get-up harness."""
+        env.down_limit, env.sim.odd_start, env.sim.practice = full_rules if n == 3 else (FIRST_FALL, 0.0, 0.0)
+        env.sim.assist_max = assist if n == 3 else 0.0
+        env.poise = 0.12 if n == 1 else 0.0
+    set_lesson(lesson)
+    falls, cuts = 1.0, 0.0                              # running share of fights lost by falling, parts cut per fight
     env.t = torch.randint(0, env.max_steps // 2, (N,), device=dev).float()
 
     # The last quarter of envs face frozen snapshots: G groups, alternating side.
@@ -207,7 +219,7 @@ def main():
                     v = brains.critic(s["obs"]).squeeze(-1)
                     vl = ((v - s["ret"]).square() * ww).sum()
                     bound = ((mu.abs() - 1.1).clamp_min(0).square().sum(-1) * ww).sum()
-                    loss = pg + 0.5 * vl - a.entropy * std.log().sum() + 0.01 * bound
+                    loss = pg + 0.5 * vl - a.entropy * std.log().sum() + a.bound * bound
                     opt.zero_grad(set_to_none=True)
                     loss.backward()
                     torch.nn.utils.clip_grad_norm_(brains.parameters(), 1.0)
@@ -244,13 +256,21 @@ def main():
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
             # loosen the harness as they get better at rising
             helped = c[17] - c[18] + c[19] - c[20]
-            if helped >= 30:
+            if lesson < 3 and c[0] > 50:
+                falls += 0.1 * (rec["knockdown"] - falls)
+                cuts += 0.1 * (float(c[4] / c[0]) - cuts)
+                if falls < 0.35 and (lesson == 1 or cuts > 0.8):
+                    lesson += 1
+                    set_lesson(lesson)
+                    print(f"generation {it}: lesson {lesson}, " + ("fighting" if lesson == 2 else "getting up"), flush=True)
+            elif lesson == 3 and helped >= 30:
                 trend += 0.1 * ((c[17] - c[18]) / helped - trend)
                 if trend > 0.6:
                     env.sim.assist_max = max(0.0, env.sim.assist_max - 0.003)
                 elif trend < 0.3:
                     env.sim.assist_max = min(ASSIST, env.sim.assist_max + 0.003)
-            meta = dict(iter=it, steps=steps, lr=lr, assist=env.sim.assist_max, rivals=P == 2, seconds=rec["seconds"])
+            assist = env.sim.assist_max if lesson == 3 else assist
+            meta = dict(iter=it, steps=steps, lr=lr, lesson=lesson, assist=assist, rivals=P == 2, seconds=rec["seconds"])
             if it % a.save_every == 0 or it == 1:
                 f = out / f"ckpt_{it:06d}.pt"
                 save(f, brains, None, meta)
@@ -261,7 +281,7 @@ def main():
     except KeyboardInterrupt:
         print("stopping")
     if it > it0:
-        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, assist=env.sim.assist_max, rivals=P == 2))
+        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, lesson=lesson, assist=assist, rivals=P == 2))
         print(f"saved {latest}")
 
 

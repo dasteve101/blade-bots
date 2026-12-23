@@ -32,12 +32,12 @@ class StackedMLP(nn.Module):
 class Brains(nn.Module):
     """p fighters, each with an actor, a critic and its own observation scaling."""
 
-    def __init__(self, p):
+    def __init__(self, p, spread=0.3):
         super().__init__()
         self.p = p
         self.std_cap = 0.8
-        # full-size random outputs: an untrained robot flails instead of holding its stance
-        self.actor = StackedMLP(p, (OBS_DIM, *HIDDEN, ACT_DIM), 1.0)
+        # random outputs big enough that an untrained robot collapses, small enough to learn from
+        self.actor = StackedMLP(p, (OBS_DIM, *HIDDEN, ACT_DIM), spread)
         self.critic = StackedMLP(p, (OBS_DIM, *HIDDEN, 1), 1.0)
         self.log_std = nn.Parameter(torch.full((p, 1, ACT_DIM), math.log(0.45)))
         self.register_buffer("mean", torch.zeros(p, 1, OBS_DIM))

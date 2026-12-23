@@ -312,6 +312,7 @@ class Sim:
         self.foot = z(2, 2)
         # training harness: an upward pull on fallen robots, as a fraction of their weight
         self.assist_max, self.assist = 0.0, z(2)
+        self.odd_start, self.practice = ODD_START, PRACTICE
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
         self.sealed = torch.zeros(n, dtype=torch.bool, device=device)      # fight decided, no more cutting
         self.target = self.adef.expand(n, 2, ACT).clone()
@@ -357,7 +358,7 @@ class Sim:
         """Respawn the masked envs: robots face each other at a random spot."""
         n, d = self.n, self.device
         gap = 1.6 + 5.0 * torch.rand(n, device=d) ** 1.5 * noise + (1 - noise) * 1.4
-        practice = (torch.rand(n, device=d) < PRACTICE) & (noise >= 1)
+        practice = (torch.rand(n, device=d) < self.practice) & (noise >= 1)
         gap = torch.where(practice, 5 + 4 * torch.rand(n, device=d), gap)
         ang = torch.rand(n, device=d) * 2 * math.pi
         room = ARENA_R - 0.8 - gap / 2
@@ -368,7 +369,7 @@ class Sim:
         yaw = torch.stack((ang, ang + math.pi), 1) + noise * 0.5 * torch.randn(n, 2, device=d)
         o = torch.zeros_like(yaw)
         qy = torch.stack((torch.cos(yaw / 2), o, o, torch.sin(yaw / 2)), -1)[:, :, None].expand(-1, -1, NB, -1)
-        odd = ((torch.rand(n, 2, device=d) < ODD_START) & (noise >= 1)) | practice[:, None]
+        odd = ((torch.rand(n, 2, device=d) < self.odd_start) & (noise >= 1)) | practice[:, None]
         pick = torch.randint(0, len(self.odd_x), (n, 2), device=d)
         o_ = odd[..., None, None]
         x = qrot(qy, torch.where(o_, self.odd_x[pick], self.stand_x))

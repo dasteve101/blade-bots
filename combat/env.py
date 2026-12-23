@@ -25,6 +25,7 @@ class FightEnv:
         self.n, self.device, self.noise = n, device, noise
         self.max_steps, self.down_limit = int(max_seconds / DT), down_limit
         self.t = torch.zeros(n, device=device)
+        self.poise = 0.0                                    # extra pay for being on your feet (first lesson)
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
         self.prev_a = torch.zeros(n, 2, ACT, device=device)
         self.lost_parts = torch.zeros(n, 2, device=device)
@@ -165,7 +166,7 @@ class FightEnv:
         far = (dist > 1.5).float()
         ready = (tall > 0.7).float()                        # first get up, then go
         one_foot = (s.foot.sum(-1) == 1).float() * (close > 0.2)
-        reward = (0.01 * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.03 * (1 - tall)
+        reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.03 * (1 - tall)
                   + far * ready * (0.10 * close.clamp(-1, 1.2) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
                   + gain - 0.7 * gain.flip(1)
                   - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
