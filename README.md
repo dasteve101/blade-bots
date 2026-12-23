@@ -29,7 +29,7 @@ You can train and watch at the same time. Each new fight loads the newest brain.
 
 Click to capture the mouse, then fly with WASD, Space/C for up/down, Shift for
 speed. N new fight, P pause, F slow motion, O auto camera, V picture quality, H HUD,
-K sound, M menu. The mouse wheel zooms the auto camera. In the menu you can pit
+K sound and announcer, M menu. The mouse wheel zooms the auto camera. In the menu you can pit
 any generation against any other.
 
 On a phone, drag to move around the fight on a dome and pinch to zoom.
@@ -78,3 +78,5 @@ run `./run.sh check`. Robot dimensions and constants are shared automatically.
 - Training may use at most 10% of GPU memory (`--vram`). The first start after
   a physics change compiles for a minute or two.
 - WebGPU needs `localhost` or HTTPS.
+- The announcer in `web/voice/` was made with the open Kokoro-82M voice model
+  (Apache 2.0), then deepened and given an arena echo.

@@ -46,6 +46,27 @@ function wakeAudio() {
   noise = ac.createBuffer(1, ac.sampleRate * 0.3, ac.sampleRate);
   const d = noise.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
+  for (const k of ["fight", "red", "blue", "draw", "legs", ...Object.keys(HOW)])
+    fetch(`voice/${k}.mp3`).then((r) => r.arrayBuffer()).then((b) => ac.decodeAudioData(b)).then((b) => (lines[k] = b)).catch(() => {});
+}
+// ---- the announcer: recorded lines, one after another -----------------------------
+const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
+const lines = {};
+let speaking = [];
+function hush() {
+  for (const { src, vol } of speaking) { vol.gain.setTargetAtTime(0, ac.currentTime, 0.04); src.stop(ac.currentTime + 0.3); }
+  speaking = [];
+}
+function announce(...what) {
+  if (!ac || !sound || !what.every((k) => lines[k])) return false;
+  hush();
+  speaking = what.map((k, i) => {
+    const src = ac.createBufferSource(), vol = ac.createGain();
+    src.buffer = lines[k]; vol.gain.value = 0.9;
+    src.connect(vol).connect(ac.destination); src.start(ac.currentTime + i * 1.25);
+    return { src, vol };
+  });
+  return true;
 }
 function clang(pos, power, metal) {
   if (!ac || !sound) return;
@@ -249,7 +270,7 @@ addEventListener("keydown", (e) => {
     case "KeyO": auto = spin = true; elev = 0.18; zoom = 1; break;
     case "KeyV": res = (res + 1) % LINES.length; resize(); break;
     case "KeyH": showHud = !showHud; break;
-    case "KeyK": sound = !sound; break;
+    case "KeyK": sound = !sound; if (!sound) hush(); break;
     case "KeyM": toggleMenu(); break;
   }
 });
@@ -349,8 +370,7 @@ function pace(dt) {
 }
 
 // ---- main loop ------------------------------------------------------------------------------
-const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
-let then = performance.now(), endWait = 0, counted = null;
+let then = performance.now(), endWait = 0, counted = null, opened = null;
 function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.05, (now - then) / 1000);
@@ -368,7 +388,12 @@ function loop(now) {
     } else endWait = 0;
   }
   const ended = result && head >= result.tick;
-  if (ended && counted !== result) { counted = result; if (result.winner) score[result.winner]++; }
+  if (ended && counted !== result) {
+    counted = result;
+    if (result.winner) score[result.winner]++;
+    announce(result.winner ?? "draw", result.reason === "knockdown" && result.legs ? "legs" : result.reason);
+  }
+  if (frames.length && head < 50 && !ended && opened !== frames && announce("fight")) opened = frames;
   sparks.step(sdt);
   flash.intensity *= Math.exp(-14 * dt);
   moveCamera(dt);
