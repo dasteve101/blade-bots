@@ -178,7 +178,8 @@ class FightEnv:
         reward = torch.where(after[:, None], calm * winner, reward)
         info = dict(won=won, reason=reason, decided=decided, over=over,
                     stood=after_end & (winner & (s.down == 0)).any(-1), fell=after_end & ~(winner & (s.down == 0)).any(-1),
-                    rose=((was_down > 0.5) & (s.down == 0) & ~s.beaten).float().sum(-1), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
+                    rose=(was_down > 0.5) & (s.down == 0) & ~s.beaten,
+                    counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
                     dist=dist[:, 0], events=events)
         return reward, end, info
 

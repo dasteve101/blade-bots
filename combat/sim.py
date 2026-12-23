@@ -38,7 +38,8 @@ PARTS = ["head", "trunk"] + BODY_NAMES[2:]
 TOUGH = [50., 130., 45., 32., 45., 32., 58., 40., 58., 40.]
 LIMP = 0.03         # motor strength left in a severed limb
 DOWN_SECONDS = 4.0  # a robot that stays on the floor this long loses
-ODD_START = 0.35    # chance in training that a robot starts tilted, twisted or lying down
+ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or lying down
+PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
 
@@ -309,6 +310,8 @@ class Sim:
         self.q[..., 0] = 1
         self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
         self.foot = z(2, 2)
+        # training harness: an upward pull on fallen robots, as a fraction of their weight
+        self.assist_max, self.assist = 0.0, z(2)
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
         self.sealed = torch.zeros(n, dtype=torch.bool, device=device)      # fight decided, no more cutting
         self.target = self.adef.expand(n, 2, ACT).clone()
@@ -342,7 +345,7 @@ class Sim:
         t = self.action_to_target(a)
         rot = torch.zeros(m, NJ * 3, device=d)
         rot[:, self.act_idx] = t
-        ang, tilt = torch.rand(m, device=d) * 2 * math.pi, torch.rand(m, device=d) * math.pi
+        ang, tilt = torch.rand(m, device=d) * 2 * math.pi, torch.rand(m, device=d) ** 1.5 * math.pi
         root = torch.stack((torch.cos(ang) * tilt, torch.sin(ang) * tilt, torch.zeros_like(ang)), -1)
         x, q = self.fk(rot.view(m, NJ, 3), torch.zeros(m, 3, device=d), qexp(root))
         k = self.ng - len(_LOOSE)
@@ -354,6 +357,8 @@ class Sim:
         """Respawn the masked envs: robots face each other at a random spot."""
         n, d = self.n, self.device
         gap = 1.6 + 5.0 * torch.rand(n, device=d) ** 1.5 * noise + (1 - noise) * 1.4
+        practice = (torch.rand(n, device=d) < PRACTICE) & (noise >= 1)
+        gap = torch.where(practice, 5 + 4 * torch.rand(n, device=d), gap)
         ang = torch.rand(n, device=d) * 2 * math.pi
         room = ARENA_R - 0.8 - gap / 2
         rad, th = room * torch.rand(n, device=d).sqrt() * noise, torch.rand(n, device=d) * 2 * math.pi
@@ -363,7 +368,7 @@ class Sim:
         yaw = torch.stack((ang, ang + math.pi), 1) + noise * 0.5 * torch.randn(n, 2, device=d)
         o = torch.zeros_like(yaw)
         qy = torch.stack((torch.cos(yaw / 2), o, o, torch.sin(yaw / 2)), -1)[:, :, None].expand(-1, -1, NB, -1)
-        odd = (torch.rand(n, 2, device=d) < ODD_START) & (noise >= 1)
+        odd = ((torch.rand(n, 2, device=d) < ODD_START) & (noise >= 1)) | practice[:, None]
         pick = torch.randint(0, len(self.odd_x), (n, 2), device=d)
         o_ = odd[..., None, None]
         x = qrot(qy, torch.where(o_, self.odd_x[pick], self.stand_x))
@@ -379,6 +384,7 @@ class Sim:
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
         self.beaten = self.beaten & ~m
+        self.assist = torch.where(m, self.assist_max * torch.rand(n, 2, device=d), self.assist)
         self.sealed = self.sealed & ~mask
         # In training some robots start already maimed, to learn to cope with it.
         # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin
@@ -574,6 +580,11 @@ class Sim:
         gon = torch.ones(n, 2, self.ng, dtype=torch.bool, device=self.device)
         gon[..., -len(_LOOSE):] = gone[..., self.loose] > 0
         gon = gon.view(n, 2 * self.ng, 1)
+        if self.assist_max > 0:
+            tall = ((self.head()[..., 2] - 0.15) / 1.45).clamp(0, 1)
+            pull = self.assist * (1.5 * (1 - tall)).clamp(max=1) * ~self.beaten * (x[:, [0, NB], 2] > 0)
+            v = v.clone()
+            v[:, [1, NB + 1], 2] += pull * (sum(MASS) / MASS[1] * GRAV * TICK)
         pairs = self._bp(x, q, capon)
         pon = (torch.gather(capon[:, 0], 1, torch.div(pairs, NC, rounding_mode="floor"))
                * torch.gather(capon[:, 1], 1, pairs % NC)) > 0

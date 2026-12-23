@@ -56,11 +56,12 @@ def main():
     latest = out / "latest.pt"
 
     P = 2 if a.rivals else 1
-    it0, steps, lr, opt_state = 0, 0, a.lr, None
+    it0, steps, lr, opt_state, assist = 0, 0, a.lr, None, 1.0
     brains = Brains(P).to(dev)
     if latest.exists() and not a.fresh:
         ck = torch.load(latest, map_location=dev, weights_only=True)
         it0, steps, lr = ck["meta"]["iter"], ck["meta"]["steps"], ck["meta"]["lr"]
+        assist = ck["meta"].get("assist", 1.0)
         sd = ck["brains"]
         P0 = sd["log_std"].shape[0]
         if P0 == 2:
@@ -78,6 +79,7 @@ def main():
 
     N, T = a.envs, a.horizon
     env = FightEnv(N, dev)
+    env.sim.assist_max = assist
     env.t = torch.randint(0, env.max_steps // 2, (N,), device=dev).float()
 
     # The last quarter of envs face frozen snapshots: G groups, alternating side.
@@ -120,7 +122,7 @@ def main():
                     learn[rows[g], g % 2] = 0
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
-            stat = torch.zeros(18, device=dev)
+            stat = torch.zeros(21, device=dev)
             with torch.no_grad():
                 for t in range(T):
                     o = env.obs()
@@ -159,7 +161,10 @@ def main():
                     stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
                     stat[15] += info["stood"][:start].sum()
                     stat[16] += info["fell"][:start].sum()
-                    stat[17] += info["rose"][:start].sum()
+                    solo = env.sim.assist < 0.1
+                    for k, key in ((17, "rose"), (19, "counted")):
+                        stat[k] += info[key][:start].sum()
+                        stat[k + 1] += (info[key] & solo)[:start].sum()
                     env.reset(end)
                 buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
                 adv = torch.zeros(T, P, B, device=dev)
@@ -224,15 +229,18 @@ def main():
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
                        cuts=c[4] / e, **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
                        vs_past=c[6] / max(c[6] + c[7], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
-                       rises=c[17] / max(c[17] + c[13], 1), stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
+                       rises=c[17] / max(c[17] + c[19], 1), solo=c[18] / max(c[18] + c[20], 1), assist=env.sim.assist_max, stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             if it % 10 == 0 or it <= it0 + 3:
                 print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f}  "
                       f"head {rec['beheaded']:.2f} half {rec['halved']:.2f} arms {rec['disarmed']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
-                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
+                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} solo {rec['solo']:.2f} assist {rec['assist']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
-            meta = dict(iter=it, steps=steps, lr=lr, rivals=P == 2, seconds=rec["seconds"])
+            # loosen the harness as they get better at rising
+            if rec["rises"] > 0.6:
+                env.sim.assist_max = max(0.0, env.sim.assist_max * 0.985 - 0.0005)
+            meta = dict(iter=it, steps=steps, lr=lr, assist=env.sim.assist_max, rivals=P == 2, seconds=rec["seconds"])
             if it % a.save_every == 0 or it == it0 + 1:
                 f = out / f"ckpt_{it:06d}.pt"
                 save(f, brains, None, meta)
@@ -243,7 +251,7 @@ def main():
     except KeyboardInterrupt:
         print("stopping")
     if it > it0:
-        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, rivals=P == 2))
+        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, assist=env.sim.assist_max, rivals=P == 2))
         print(f"saved {latest}")
 
 
