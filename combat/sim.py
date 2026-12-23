@@ -60,8 +60,9 @@ WRIGGLE, WRIGGLE_TIME = 0.7, 0.2
 DOWN_TRAIN = 10.0   # and in training, where there is time to learn to get up
 RISE = 4.0          # time on the floor (which decides who is up, not who loses) runs back this many times faster once only its feet touch
 ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or lying down
-TILTED = 0.4        # chance in training that a robot standing up starts tilted, any way, by up to TILT_MOST
-TILT_MOST = 0.6     # rad; the fighters save nearly all of the first 0.2 and hardly any past 0.4
+TILTED = 0.4        # chance that a robot standing up starts tilted, any way, by up to TILT_MOST
+TURNED = 1.0        # chance that a fight starts with each robot facing any way at all, not roughly at the other
+TILT_MOST = math.radians(45)     # the fighters save nearly all of the first 12 degrees and hardly any past 23
 ONE_LEG = 0.08      # share of training fights where both start with one leg, the other gone at the hip or the knee
 PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
 ODD_SHOW = 0.0      # the same chance in the browser
@@ -372,6 +373,7 @@ class Sim:
         # the list of moments, from nearly up to flat on the floor, starts are drawn
         self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), 0.05
         self.odd_start, self.practice, self.tilted, self.one_leg = ODD_START, PRACTICE, 0.0, 0.0
+        self.turned = 0.0
         self.tilt_x, self.tilt_q = self._tilted_stands(4096)
         self.steady = torch.zeros(n, 2, dtype=torch.bool, device=device)      # these always start whole and standing straight
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
@@ -437,7 +439,7 @@ class Sim:
             setattr(self, name, torch.cat((getattr(self, name)[:self.n_odd], bank[k].to(self.device))))
 
     def reset(self, mask, noise=1.0):
-        """Respawn the masked envs: robots face each other at a random spot."""
+        """Respawn the masked envs at a random spot, with the robots facing each other or, if `turned`, any way."""
         n, d = self.n, self.device
         gap = 1.6 + 5.0 * torch.rand(n, device=d) ** 1.5 * noise + (1 - noise) * 1.4
         practice = (torch.rand(n, device=d) < self.practice) & (noise >= 1) & ~self.steady.any(-1)
@@ -454,6 +456,8 @@ class Sim:
         axis = torch.stack((torch.cos(ang), torch.sin(ang)), -1)
         pos = torch.stack((cen - axis * gap[:, None] / 2, cen + axis * gap[:, None] / 2), 1)
         yaw = torch.stack((ang, ang + math.pi), 1) + noise * 0.5 * torch.randn(n, 2, device=d)
+        turned = (torch.rand(n, 1, device=d) < self.turned) & (noise >= 1) & ~self.steady
+        yaw = torch.where(turned, torch.rand(n, 2, device=d) * 2 * math.pi, yaw)
         o = torch.zeros_like(yaw)
         qy = torch.stack((torch.cos(yaw / 2), o, o, torch.sin(yaw / 2)), -1)[:, :, None].expand(-1, -1, NB, -1)
         odd = ((torch.rand(n, 2, device=d) < self.odd_start) & (noise >= 1) & ~self.steady) | practice[:, None]

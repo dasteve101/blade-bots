@@ -388,6 +388,16 @@ lean = qrot(t.robots()[1][:, :, 0], torch.tensor([0., 0., 1.], device=dev).expan
 low = (t.x[:, t.gbody] + qrot(t.q[:, t.gbody], t.gloc.expand(512, -1, -1)))[..., 2].view(512, 2, t.ng)[:, :, :8].amin(-1)
 check("tilted starts lean by up to the limit and touch the floor", lean[:, 1].max() < S.TILT_MOST + 0.01 and lean[:, 1].mean() > 0.4 * S.TILT_MOST
       and low.abs().max() < 1e-3 and t.joint_error().max() < 1e-3, f"mean {lean[:, 1].mean():.2f} rad, most {lean[:, 1].max():.2f}, feet within {1000 * low.abs().max():.1f} mm of the floor")
+# facing any way at all, evenly, except the steady ones, who look roughly at the other
+t.turned, t.tilted = 1.0, 0.0
+t.reset(torch.ones(512, dtype=torch.bool, device=dev))
+at, look = t.robots()[0][:, :, 0], qrot(t.robots()[1][:, :, 0], torch.tensor([1., 0., 0.], device=dev).expand(512, 2, 3))
+to = at.flip(1) - at
+turn = torch.atan2(look[..., 0] * to[..., 1] - look[..., 1] * to[..., 0], (look[..., :2] * to[..., :2]).sum(-1)).abs()
+quarters = torch.histc(turn[:, 1], 4, 0, math.pi) / 512
+check("turned starts face every way equally often, steady robots face the other", quarters.min() > 0.19 and quarters.max() < 0.31 and turn[:, 0].median() < 0.6 and turn[:, 0].max() < 2.5,
+      "shares by quarter turn away " + ", ".join(f"{v:.0%}" for v in quarters) + f"; steady median {turn[:, 0].median():.2f} rad")
+t.turned, t.tilted = 0.0, 1.0
 check("steady robots start straight and whole", lean[:, 0].max() < 0.01 and t.cut[:, 0].max() == 0 and t.cut[:, 1].max() == 1, f"lean {lean[:, 0].max():.3f} rad")
 
 # and in one-legged fights both have lost one leg, left or right, at the hip or the knee

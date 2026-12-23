@@ -83,8 +83,10 @@ function crossing([a0, a1], [b0, b1]) {
 export const FRAME = 200, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194, STABS = 196;
 
 export class Fight {
-  constructor(M) {
+  // facing: which robots always start roughly facing the other; the rest may start facing any way
+  constructor(M, facing = [false, false]) {
     this.M = M;
+    this.facing = facing;
     this.NB = M.com.length;
     const both = (a) => [...a, ...a];
     this.im = both(M.mass.map((m) => 1 / m));
@@ -108,11 +110,11 @@ export class Fight {
     const M = this.M, R = Math.random, gauss = () => Math.sqrt(-2 * Math.log(1 - R())) * Math.cos(6.28318 * R());
     const gap = 3.5 + 2 * R(), ang = R() * 2 * Math.PI;
     const rad = (M.arena - 0.8 - gap / 2) * Math.sqrt(R()) * noise, th = R() * 2 * Math.PI;
-    const start = [];
+    const start = [], turned = R() < M.turned;
     for (let r = 0; r < 2; r++) {
-      const s = r ? 1 : -1, yaw = ang + r * Math.PI + noise * 0.5 * gauss(), qy = [Math.cos(yaw / 2), 0, 0, Math.sin(yaw / 2)];
+      const s = r ? 1 : -1, yaw = turned && !this.facing[r] ? R() * 2 * Math.PI : ang + r * Math.PI + noise * 0.5 * gauss(), qy = [Math.cos(yaw / 2), 0, 0, Math.sin(yaw / 2)];
       const at = [rad * Math.cos(th) + (s * Math.cos(ang) * gap) / 2, rad * Math.sin(th) + (s * Math.sin(ang) * gap) / 2, 0];
-      const odd = R() < M.odd_show ? this.oddPose() : null;
+      const odd = R() < M.odd_show ? this.oddPose() : R() < M.tilted && !this.facing[r] ? this.tiltedStand() : null;
       const kick = [0, 0, 0].map(() => gauss() * 0.25 * noise);
       for (let b = 0; b < this.NB; b++) {
         const i = r * this.NB + b;
@@ -130,6 +132,16 @@ export class Fight {
   }
 
   // Tilted, twisted or lying down, just touching the floor (same recipe as training).
+  // the guard stance leaning any way, on the edge of a foot
+  tiltedStand() {
+    const M = this.M, a = Math.random() * 2 * Math.PI, tilt = Math.random() * M.tilt_most;
+    const root = qexp([Math.cos(a) * tilt, Math.sin(a) * tilt, 0]), x = M.stand_x.map((p) => qrot(root, p)), q = M.stand_q.map((u) => qmul(root, u));
+    const feet = this.ground.slice(0, M.ground.length - M.loose.length);
+    const low = Math.min(...feet.map((g) => add(x[g.b], qrot(q[g.b], g.p))[2] - g.rad));
+    x.forEach((p) => (p[2] -= low));
+    return { x, q, t: this.free.map(([j, k]) => M.joints[j].def[k]) };
+  }
+
   oddPose() {
     const M = this.M, R = Math.random, loose = R(), t = this.actionToTarget(this.free.map(() => (R() * 2 - 1) * loose));
     const rot = M.joints.map(() => [0, 0, 0]), a = R() * 2 * Math.PI, tilt = R() * Math.PI;

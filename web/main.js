@@ -112,7 +112,7 @@ async function newFight() {
   try {
     if (pick.red === "latest" || pick.blue === "latest") await loadState();
     const weights = await Promise.all([loadBrain("red"), loadBrain("blue")]);
-    const fight = new Fight(M);
+    const fight = new Fight(M, [pick.red === CROUCHER, pick.blue === CROUCHER]);
     // as in some training fights: each has lost a leg, left or right, at the hip or the knee
     if (pick.start === "oneleg") for (const c of fight.cut) c[6 + Math.floor(Math.random() * 4)] = 1;
     const see = () => [fight.observe(0), fight.observe(1)];

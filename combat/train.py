@@ -17,7 +17,7 @@ import torch
 from .env import DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import Brains, Nudges, actor_params, stack_fighters, grow, grow_opt
 from .scripted import Croucher
-from .sim import CHUNK, DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TICK, TILTED
+from .sim import CHUNK, DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TICK, TILTED, TURNED
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
 
@@ -131,7 +131,7 @@ def main():
         env.poise = 0.12 if n == 1 else 0.0
         env.finish = n == 3
         env.sim.small = SMALL_SHARE if n == 3 else 0.0
-        env.sim.tilted, env.sim.one_leg = (TILTED, ONE_LEG) if n == 3 else (0.0, 0.0)
+        env.sim.tilted, env.sim.one_leg, env.sim.turned = (TILTED, ONE_LEG, TURNED) if n == 3 else (0.0, 0.0, 0.0)
     set_lesson(lesson)
     env.sim.reach = reach
     falls, cuts = 1.0, 0.0                              # running share of fights lost by falling, parts cut per fight
