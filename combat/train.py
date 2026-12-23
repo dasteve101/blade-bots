@@ -15,9 +15,9 @@ from pathlib import Path
 import torch
 
 from .env import DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
-from .policy import Brains, actor_params, stack_fighters, grow, grow_opt
+from .policy import Brains, Nudges, actor_params, stack_fighters, grow, grow_opt
 from .scripted import Croucher
-from .sim import DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TILTED
+from .sim import CHUNK, DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TICK, TILTED
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
 
@@ -74,6 +74,7 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--entropy", type=float, default=0.0005)
     ap.add_argument("--kl", type=float, default=0.02, help="how far behaviour may move in one generation (KL divergence)")
+    ap.add_argument("--smooth", type=float, default=0.0, help="seconds the random part of a move lasts, for half the robots (0 = fresh at every step)")
     ap.add_argument("--std-end", type=float, default=0.16, help="final exploration noise")
     ap.add_argument("--std-decay", type=float, default=300, help="million samples over which noise shrinks")
     ap.add_argument("--save-every", type=int, default=50)
@@ -176,6 +177,13 @@ def main():
     def logp_of(mu, std, act):
         return (-0.5 * ((act - mu) / std).square() - std.log() - 0.5 * math.log(2 * math.pi)).sum(-1)
 
+    # Half the robots, so that smooth meets smooth, jitter meets jitter and each meets the other equally often. Each move by
+    # itself is still a plain normal draw, which is what the update takes it for (as in "Colored Noise in PPO", 2024).
+    nudges = None
+    if a.smooth > 0:
+        n_ = torch.arange(N, device=dev)
+        nudges = Nudges(pack(torch.stack((n_ // 2 % 2 == 0, n_ // 4 % 2 == 0), 1)[..., None]), a.smooth, TICK, CHUNK)
+
     trend = 0.30                                        # running share of get-up practice that succeeds
     log = open(out / "metrics.jsonl", "a")
     t_start = time.time()
@@ -199,7 +207,7 @@ def main():
                         brains.update_norm(po)
                     no = brains.norm(po)
                     mu, std = brains.actor(no), brains.std()
-                    act = mu + std * torch.randn_like(mu)
+                    act = mu + std * (nudges.draw() if nudges else torch.randn_like(mu))
                     buf["obs"][t], buf["act"][t] = no, act
                     buf["logp"][t] = logp_of(mu, std, act)
                     buf["val"][t] = brains.critic(no).squeeze(-1)

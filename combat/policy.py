@@ -72,6 +72,25 @@ class Brains(nn.Module):
         return mu + self.std() * torch.randn_like(mu) if sample else mu
 
 
+class Nudges:
+    """The random part of the learners' moves. Each is a normal draw at every step, but for robots marked in `smooth`
+    (p, b, 1) it drifts, holding its direction for about `memory` seconds, so that whole movements get tried out
+    and not only jitter. `halves` are the consecutive moves within one decision, `tick` seconds apart."""
+
+    def __init__(self, smooth, memory, tick, halves):
+        self.smooth, self.halves = smooth, halves
+        self.keep = math.exp(-tick / memory) if memory > 0 else 0.0
+        self.drift = torch.randn(*smooth.shape[:2], ACT_DIM // halves, device=smooth.device)
+
+    def draw(self):
+        steps = []
+        for _ in range(self.halves):
+            self.drift = self.keep * self.drift + math.sqrt(1 - self.keep ** 2) * torch.randn_like(self.drift)
+            steps.append(self.drift)
+        drift = torch.cat(steps, -1)
+        return torch.where(self.smooth, drift, torch.randn_like(drift))
+
+
 def widen(t, dim, value=0.0):
     """Room for the inputs added since t was saved; new inputs always go at the end."""
     more = list(t.shape)
