@@ -78,5 +78,5 @@ run `./run.sh check`. Robot dimensions and constants are shared automatically.
 - Training may use at most 10% of GPU memory (`--vram`). The first start after
   a physics change compiles for a minute or two.
 - WebGPU needs `localhost` or HTTPS.
-- The announcer in `web/voice/` was made with the open Kokoro-82M voice model
-  (Apache 2.0), then deepened and given an arena echo.
+- The announcer in `web/voice/` was made with the open Chatterbox voice model
+  (MIT), then deepened and given an arena echo.
