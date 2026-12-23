@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { buildWorld, buildRobot, Sparks, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
-import { Fight, HEADS, CUTS, HITS, CLASH } from "./sim.js";
+import { Fight, HEADS, CUTS, HITS, CLASH, DOWN } from "./sim.js";
 import { makeBrains } from "./brain.js";
 
 const $ = (id) => document.getElementById(id);
@@ -63,7 +63,7 @@ function clang(pos, power, metal) {
 }
 
 // ---- fight engine: physics and brains run here, a little ahead of playback --------
-const RULES = { seconds: 45, down: 0.6, aftermath: 200 };
+const RULES = { seconds: 45, down: M.down_seconds, aftermath: 200 };
 const pick = { run: null, red: "latest", blue: "latest", gpu: true };
 let frames = [], head = 0, done = 0, over = false, result = null;
 let paused = false, speed = 1, names = ["", ""], notice = "LOADING", clashCool = 0, backend = "", session = 0;
@@ -361,6 +361,7 @@ function loop(now) {
   hud.draw({
     show: showHud, cuts: [0, 1].map((r) => (cur ? cur.subarray(CUTS + r * 10, CUTS + r * 10 + 10) : new Float32Array(10))), time: tick / 60, paused, speed,
     red: [names[0], `WINS ${score.red}`], blue: [names[1], `WINS ${score.blue}`],
+    count: cur ? [0, 1].map((r) => (ended || cur[DOWN + r] < 0.5 ? 0 : Math.ceil(M.down_seconds - cur[DOWN + r]))) : [0, 0],
     call: !ended && callout && head < callout.until ? callout : null,
     big: notice ? "" : ended ? (result.winner ? `${result.winner} WINS` : "DRAW") : frames.length && head < 50 ? "FIGHT!" : "",
     bigColor: ended ? { red: "#ff5038", blue: "#7098ff" }[result.winner] ?? "#e8a030" : "#e8a030",

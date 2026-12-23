@@ -33,7 +33,7 @@ def model_json():
         head=[0, 0, 1.68], hand=S.HAND, tip=S._blade_tip(1), foot_pitch=S.FOOT_PITCH,
         stand_x=s.stand_x.tolist(), stand_q=s.stand_q.tolist(),
         arena=S.ARENA_R, tick=S.TICK, substeps=S.SUBSTEPS, h=S.H, chunk=S.CHUNK, grav=S.GRAV,
-        parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP, beaten=S.BEATEN,
+        parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP, beaten=S.BEATEN, down_seconds=S.DOWN_SECONDS, odd_show=S.ODD_SHOW,
         mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, kpairs=S.KPAIRS,
         smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, hit_cooldown=S.HIT_COOLDOWN,
         layers=[OBS_DIM, *HIDDEN, ACT_DIM]))

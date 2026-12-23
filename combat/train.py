@@ -39,7 +39,7 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--entropy", type=float, default=0.0005)
     ap.add_argument("--std-end", type=float, default=0.16, help="final exploration noise")
-    ap.add_argument("--std-decay", type=float, default=120, help="million samples over which noise shrinks")
+    ap.add_argument("--std-decay", type=float, default=400, help="million samples over which noise shrinks")
     ap.add_argument("--save-every", type=int, default=50)
     ap.add_argument("--vram", type=float, default=0.10, help="max fraction of GPU memory")
     ap.add_argument("--device", default="cuda:0")
@@ -120,7 +120,7 @@ def main():
                     learn[rows[g], g % 2] = 0
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
-            stat = torch.zeros(17, device=dev)
+            stat = torch.zeros(18, device=dev)
             with torch.no_grad():
                 for t in range(T):
                     o = env.obs()
@@ -159,6 +159,7 @@ def main():
                     stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
                     stat[15] += info["stood"][:start].sum()
                     stat[16] += info["fell"][:start].sum()
+                    stat[17] += info["rose"][:start].sum()
                     env.reset(end)
                 buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
                 adv = torch.zeros(T, P, B, device=dev)
@@ -223,13 +224,13 @@ def main():
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
                        cuts=c[4] / e, **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
                        vs_past=c[6] / max(c[6] + c[7], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
-                       stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
+                       rises=c[17] / max(c[17] + c[13], 1), stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             if it % 10 == 0 or it <= it0 + 3:
                 print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f}  "
                       f"head {rec['beheaded']:.2f} half {rec['halved']:.2f} arms {rec['disarmed']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
-                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
+                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
             meta = dict(iter=it, steps=steps, lr=lr, rivals=P == 2, seconds=rec["seconds"])
             if it % a.save_every == 0 or it == it0 + 1:

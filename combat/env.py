@@ -1,6 +1,6 @@
 """Fight rules, observations and rewards on top of the physics."""
 import torch
-from .sim import (Sim, ACT, ARENA_R, CHUNK, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
+from .sim import (Sim, ACT, ARENA_R, CHUNK, DOWN_SECONDS, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
 
 ACT_DIM = ACT * CHUNK
 OBS_DIM = 277
@@ -20,7 +20,7 @@ AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the
 
 
 class FightEnv:
-    def __init__(self, n, device, compile=True, max_seconds=20.0, down_limit=0.4, noise=1.0):
+    def __init__(self, n, device, compile=True, max_seconds=20.0, down_limit=DOWN_SECONDS, noise=1.0):
         self.sim = Sim(n, device, compile)
         self.n, self.device, self.noise = n, device, noise
         self.max_steps, self.down_limit = int(max_seconds / DT), down_limit
@@ -31,6 +31,11 @@ class FightEnv:
         self.value = torch.tensor(VALUE, device=device)
         self._obs = torch.compile(self._observe, dynamic=False) if compile else self._observe
         self.sim.reset(torch.ones(n, dtype=torch.bool, device=device), noise)
+        self.tall = self.height()
+
+    def height(self):
+        """0 flat on the floor .. 1 standing."""
+        return ((self.sim.head()[..., 2] - 0.15) / 1.45).clamp(0, 1)
 
     def obs(self):
         s = self.sim
@@ -44,8 +49,12 @@ class FightEnv:
         ex = torch.zeros_like(X[:, :, 0]) + X.new_tensor([1., 0., 0.])
         ez = torch.zeros_like(X[:, :, 0]) + X.new_tensor([0., 0., 1.])
         fwd = qrot(Q[:, :, 0], ex)
-        l = fwd[..., :2].square().sum(-1).clamp_min(1e-6).sqrt()
-        c, sn = fwd[..., 0] / l, fwd[..., 1] / l
+        # heading that also makes sense lying down: where the front points, plus where it
+        # would point if the robot were pitched back upright
+        left = qrot(Q[:, :, 0], ex.roll(1, -1))
+        hx, hy = fwd[..., 0] + left[..., 1], fwd[..., 1] - left[..., 0]
+        l = (hx * hx + hy * hy).clamp_min(1e-6).sqrt()
+        c, sn = hx / l, hy / l
         org = X[:, :, 0] * X.new_tensor([1., 1., 0.])
         C, S = c[..., None], sn[..., None]
         loc = lambda p: to_frame(C, S, p - org[:, :, None])
@@ -108,6 +117,7 @@ class FightEnv:
         gain = 0
         prev, rate = self.prev_a, 0
         events = []
+        was_down = s.down
         for k in range(CHUNK):
             ev = s.tick(s.action_to_target(a[:, :, k]))
             gain = gain + (ev["cuts"] * self.value).sum(-1).flip(1)      # by attacker
@@ -118,6 +128,8 @@ class FightEnv:
         self.t += 1
         maimed = s.gone()[..., 2:].amax(-1)
 
+        tall = self.height()
+        rise, self.tall = tall - self.tall, tall
         X, Q, V, W = s.robots()
         ez = torch.zeros_like(X[:, :, 0]) + X.new_tensor([0., 0., 1.])
         ex = torch.zeros_like(X[:, :, 0]) + X.new_tensor([1., 0., 0.])
@@ -133,7 +145,7 @@ class FightEnv:
         slip = (feet_v * s.foot).clamp(0, 3).sum(-1)
 
         winner = after[:, None] & ~s.beaten
-        fell = winner & ((s.down > self.down_limit) | (X[:, :, 0, 2] < -0.6))
+        fell = winner & (X[:, :, 0, 2] < -0.6)               # over the edge; a stumble can be saved
         self.after = torch.where(after, self.after + 1, self.after)
         after_end = after & (fell.any(-1) | (self.after >= AFTER_STEPS))
 
@@ -151,20 +163,22 @@ class FightEnv:
 
         # Standing around must not pay: reward closing in, and stepping while doing so.
         far = (dist > 1.5).float()
+        ready = (tall > 0.7).float()                        # first get up, then go
         one_foot = (s.foot.sum(-1) == 1).float() * (close > 0.2)
-        reward = (0.01 * up.clamp(0, 1) + 0.01 * face
-                  + far * (0.10 * close.clamp(-1, 1.2) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
+        reward = (0.01 * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.03 * (1 - tall)
+                  + far * ready * (0.10 * close.clamp(-1, 1.2) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
                   + gain - 0.7 * gain.flip(1)
-                  - 0.008 * rate - 0.05 * buried - 0.004 * slip
+                  - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
                   - 4.0 * lost.float()
                   + won.float() * torch.where(reason[:, None] <= 3, 5.0, 2.5 + 2.5 * maimed.flip(1))
                   - 5.0 * timeout.float()[:, None])
         # after the win: stand upright and calm
-        calm = (0.05 * up.clamp(0, 1) - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
-                - 0.008 * rate - 0.05 * buried - 0.004 * slip - 4.0 * fell.float())
+        calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.03 * (1 - tall) - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
+                - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready - 4.0 * fell.float())
         reward = torch.where(after[:, None], calm * winner, reward)
         info = dict(won=won, reason=reason, decided=decided, over=over,
-                    stood=after_end & ~fell.any(-1), fell=fell.any(-1), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
+                    stood=after_end & (winner & (s.down == 0)).any(-1), fell=after_end & ~(winner & (s.down == 0)).any(-1),
+                    rose=((was_down > 0.5) & (s.down == 0) & ~s.beaten).float().sum(-1), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
                     dist=dist[:, 0], events=events)
         return reward, end, info
 
@@ -172,6 +186,7 @@ class FightEnv:
         self.sim.reset(mask, self.noise)
         self.t = torch.where(mask, 0.0, self.t)
         self.after = torch.where(mask, 0.0, self.after)
+        self.tall = torch.where(mask[:, None], self.height(), self.tall)
         m = mask[:, None]
         self.prev_a = torch.where(m[..., None], 0.0, self.prev_a)
         # parts already missing at the start do not count as cut off in this fight

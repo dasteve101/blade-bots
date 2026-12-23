@@ -95,5 +95,15 @@ check("the loose blade lies on the floor", tip[:, :, 0, 2].abs().max() < 0.15, f
 g = s.gone()
 check("losing the upper arm takes the forearm", bool((g[:, :, 2:4] == 1).all() and (g[:, :, 4:6] == 0).all()))
 
+# 7. awkward starting poses are valid: joined, above the floor, and they settle
+s.x, s.q = s.odd_x[:128].reshape(64, 2 * NB, 3).clone(), s.odd_q[:128].reshape(64, 2 * NB, 4).clone()
+s.v, s.w, s.cut, s.target = s.v * 0, s.w * 0, s.cut * 0, s.odd_t[:128].reshape(64, 2, ACT).clone()
+s.x[:, NB:, 0] += 4
+e0 = s.joint_error().max().item()
+for i in range(90):
+    s.tick(s.target)
+check("awkward starts are joined and settle", e0 < 0.001 and s.x[..., 2].min() > -0.05 and s.v.norm(dim=-1).median() < 0.3,
+      f"gap {e0:.4f} m, lowest {s.x[..., 2].min():.3f} m, median speed {s.v.norm(dim=-1).median():.2f} m/s")
+
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

@@ -77,7 +77,10 @@ export class Hud {
       this.center(s.big, H * 0.16, s.bigColor, 3);
       if (s.sub) this.center(s.sub, H * 0.16 + 28, "#e0d0b8", 1);
     }
+    s.count.forEach((n, r) => {                            // seconds left to get up
+      if (n > 0) this.text(`DOWN ${n}`, r ? W - 6 - this.width(`DOWN ${n}`) : 6, y - 12, r ? "#90b0ff" : "#ff8068");
+    });
     if (s.call) this.center(s.call.text, H * 0.16 + 6, s.call.color, W > 300 ? 2 : 1);
-    if (s.hint) this.center(s.hint, s.hintLow ? y - 12 : 8, "#c8b8a0", 1);
+    if (s.hint) this.center(s.hint, s.hintLow ? y - 24 : 8, "#c8b8a0", 1);
   }
 }
