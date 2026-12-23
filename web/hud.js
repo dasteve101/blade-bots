@@ -39,35 +39,45 @@ export class Hud {
     g.fillStyle = "#7d6e5e"; g.fillRect(x, y, w, 1); g.fillRect(x, y, 1, h);
     g.fillStyle = "#1e1813"; g.fillRect(x, y + h - 1, w, 1); g.fillRect(x + w - 1, y, 1, h);
   }
+  // Robot diagram, seen from behind so its left is on our left: team colour when whole,
+  // hotter as a part is cut through, an empty outline once it is gone.
+  doll(x, y, cut, rgb) {
+    const g = this.g, off = (i) => cut[i] >= 1;
+    const part = (wear, gone, px, py, w, h) => {
+      g.fillStyle = "#17110d"; g.fillRect(x + px - 1, y + py - 1, w + 2, h + 2);
+      if (gone) return;
+      const k = Math.min(1, wear), mix = (a, b) => Math.round(a + (b - a) * k);
+      g.fillStyle = `rgb(${mix(rgb[0], 255)},${mix(rgb[1], 190)},${mix(rgb[2], 40)})`;
+      g.fillRect(x + px, y + py, w, h);
+    };
+    part(cut[0], off(0), 11, 0, 6, 6);
+    part(cut[1], false, 9, 8, 10, 11);
+    for (const [u, side] of [[2, -1], [4, 1]]) {
+      const ax = side < 0 ? 4 : 21;
+      part(cut[u], off(u), ax, 8, 3, 7); part(cut[u + 1], off(u) || off(u + 1), ax, 17, 3, 8);
+    }
+    for (const [u, lx] of [[6, 9], [8, 15]]) { part(cut[u], off(u), lx, 21, 4, 6); part(cut[u + 1], off(u) || off(u + 1), lx, 29, 4, 7); }
+    if (off(1)) { g.fillStyle = "#17110d"; g.fillRect(x + 6, y + 13, 16, 2); }
+  }
   draw(s) {
-    const { g, c } = this, W = c.width, H = c.height, bh = 34, y = H - bh;
+    const { g, c } = this, W = c.width, H = c.height, bh = 44, y = H - bh;
     g.clearRect(0, 0, W, H);
     if (s.show) {
       const side = Math.floor(W * 0.38);
       this.panel(0, y, side, bh); this.panel(side, y, W - 2 * side, bh); this.panel(W - side, y, side, bh);
-      const red = ["#ff9080", "#ff6048", "#f03020", "#d82018", "#b81410", "#980c0a", "#780806"];
-      const blue = ["#b0c8ff", "#88a8ff", "#6088f8", "#4468e0", "#3450c0", "#28409c", "#1c3078"];
-      const hp = s.hp.map((v) => `${Math.ceil(v)}%`);
-      this.text(hp[0], 8, y + 5, red, 2);
-      this.text(hp[1], W - 9 - this.width(hp[1], 2), y + 5, blue, 2);
-      if (62 + this.width(s.red) < side - 4) {            // no room for names on a narrow phone
-        this.text(s.red, 62, y + 5, "#d8c8b0"); this.text(s.blue, W - 63 - this.width(s.blue), y + 5, "#d8c8b0");
-      }
-      const bw = side - 12;
-      for (const [i, x, col] of [[0, 6, "#d82018"], [1, W - 6 - bw, "#4468e0"]]) {
-        g.fillStyle = "#140f0c"; g.fillRect(x, y + 24, bw, 5);
-        const w = Math.round((bw * s.hp[i]) / 100);
-        g.fillStyle = col; g.fillRect(i ? x + bw - w : x, y + 24, w, 5);
-      }
+      this.doll(6, y + 4, s.cuts[0], [216, 48, 32]); this.doll(W - 34, y + 4, s.cuts[1], [72, 108, 232]);
+      s.red.forEach((l, i) => this.text(l, 42, y + 11 + i * 14, i ? "#d8c8b0" : "#ff8068"));
+      s.blue.forEach((l, i) => this.text(l, W - 43 - this.width(l), y + 11 + i * 14, i ? "#d8c8b0" : "#90b0ff"));
       const t = s.time.toFixed(0);
-      this.text(t, (W - this.width(t, 2)) / 2, y + 5, "#e8a030", 2);
+      this.text(t, (W - this.width(t, 2)) / 2, y + 9, "#e8a030", 2);
       const tag = s.paused ? "PAUSED" : s.speed < 1 ? "SLOW" : "";
-      if (tag) this.text(tag, (W - this.width(tag)) / 2, y + 23, "#d8c8b0");
+      if (tag) this.text(tag, (W - this.width(tag)) / 2, y + 30, "#d8c8b0");
     }
     if (s.big) {
       this.center(s.big, H * 0.16, s.bigColor, 3);
       if (s.sub) this.center(s.sub, H * 0.16 + 28, "#e0d0b8", 1);
     }
+    if (s.call) this.center(s.call.text, H * 0.16 + 6, s.call.color, W > 300 ? 2 : 1);
     if (s.hint) this.center(s.hint, s.hintLow ? y - 12 : 8, "#c8b8a0", 1);
   }
 }

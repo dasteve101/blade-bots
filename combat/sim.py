@@ -27,11 +27,16 @@ GRAV = 9.81
 MU_GROUND = 1.0
 MU_BODY = 0.3
 KPAIRS = 8          # robot-vs-robot contacts tracked per env
-MAX_HP = 100.0
 SMOOTH = 0.35        # joint targets ease toward the command, so jitter is no weapon
 HIT_SPEED = 3.5     # m/s below which a blade does nothing
-HIT_DAMAGE = 0.5    # hp per m/s above that, times the body part multiplier
-HIT_COOLDOWN = 0.5  # seconds before the same blade can score again
+HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
+
+# There is no health. Every part takes cuts until it comes off. TOUGH is the total
+# (m/s above HIT_SPEED) a part survives. Part 0 is the head and part 1 the trunk;
+# parts 2..9 are the limb bodies, each coming off at its upper joint.
+PARTS = ["head", "trunk"] + BODY_NAMES[2:]
+TOUGH = [50., 130., 45., 32., 45., 32., 58., 40., 58., 40.]
+LIMP = 0.03         # motor strength left in a severed limb
 
 # ---------------------------------------------------------------- robot model
 # centre of mass of each body in the rest pose
@@ -89,19 +94,29 @@ for side, bu, bf, bs in ((1, 2, 3, 7), (-1, 4, 5, 9)):
     _GROUND += [(bu, [0, side * .24, 1.16], .05), (bf, [0, side * .24, .89], .05),
                 (bs, [0, side * .11, .50], .06)]
 
+# contacts that only matter once a part is gone: loose limb ends, loose blades, knee stumps
+_LOOSE = []                                        # part that must be gone, for each
+for side, bu, bf, bt, bs in ((1, 2, 3, 6, 7), (-1, 4, 5, 8, 9)):
+    ya, yl = side * .24, side * .11
+    _GROUND += [(bf, _blade_tip(side), .02), (bf, [0, ya, 1.13], .05), (bu, [0, ya, 1.42], .06),
+                (bt, [0, yl, .88], .08), (bt, [0, yl, .54], .07)]
+    _LOOSE += [bf, bf, bu, bt, bs]
+
 # collision capsules: body, end a, end b, radius, damage multiplier
 _CAPS = [
     (3, HAND, _blade_tip(1), .02, 0.), (5, [0, -.24, .87], _blade_tip(-1), .02, 0.),
-    (0, [0, -.07, .97], [0, .07, .97], .13, 1.0),
-    (1, [0, 0, 1.18], [0, 0, 1.42], .17, 1.2),
-    (1, [0, 0, 1.66], [0, 0, 1.70], .12, 2.0),
+    (0, [0, -.07, .97], [0, .07, .97], .13, .8),
+    (1, [0, 0, 1.18], [0, 0, 1.42], .17, 1.0),
+    (1, [0, 0, 1.66], [0, 0, 1.70], .12, 1.0),
 ]
 for side, bu, bf, bt, bs in ((1, 2, 3, 6, 7), (-1, 4, 5, 8, 9)):
-    _CAPS += [(bu, [0, side * .24, 1.43], [0, side * .24, 1.18], .06, .6),
-              (bf, [0, side * .24, 1.16], [0, side * .24, .89], .05, .5),
-              (bt, [0, side * .11, .90], [0, side * .11, .54], .08, .7),
-              (bs, [0, side * .11, .50], [0, side * .11, .10], .06, .6)]
+    _CAPS += [(bu, [0, side * .24, 1.43], [0, side * .24, 1.18], .06, 1.0),
+              (bf, [0, side * .24, 1.16], [0, side * .24, .89], .05, 1.0),
+              (bt, [0, side * .11, .90], [0, side * .11, .54], .08, 1.0),
+              (bs, [0, side * .11, .50], [0, side * .11, .10], .06, 1.0)]
 NC = len(_CAPS)
+HEAD_CAP = 4
+CAP_PART = [0 if i == HEAD_CAP else max(1, c[0]) for i, c in enumerate(_CAPS)]
 
 # ---------------------------------------------------------------- small maths
 
@@ -276,6 +291,9 @@ class Sim:
         self.cb = (T([c[2] for c in _CAPS]) - com[cb]).unsqueeze(0)
         self.crad = T([c[3] for c in _CAPS])
         self.cdmg = T([c[4] for c in _CAPS])
+        self.cpart = L(CAP_PART)
+        self.loose = L(_LOOSE)
+        self.tough = T(TOUGH)
         self.tip_loc = self.cb[:, :2]
         self.hand_loc = self.ca[:, :2]
         self.head_loc = T([0, 0, 1.68]) - com[1]
@@ -284,8 +302,7 @@ class Sim:
         z = lambda *s: torch.zeros(n, *s, device=device)
         self.x, self.q, self.v, self.w = z(20, 3), z(20, 4), z(20, 3), z(20, 3)
         self.q[..., 0] = 1
-        self.hp, self.cool, self.down = z(2), z(2, 2), z(2)
-        self.hp += MAX_HP
+        self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
         self.foot = z(2, 2)
         self.target = self.adef.expand(n, 2, ACT).clone()
         self._sub = torch.compile(self._substep, dynamic=False) if compile else self._substep
@@ -336,13 +353,26 @@ class Sim:
         self.target = torch.where(m, self.adef, self.target)
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
-        self.hp = torch.where(m, MAX_HP, self.hp)
+        # In training some robots start already maimed, to learn to cope with it.
+        # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin
+        odds = self.tough.new_tensor([0, 0, .04, .06, .04, .06, .01, .02, .01, .02])
+        maim = (torch.rand(n, 2, 10, device=d) < odds).float() * (noise >= 1)
+        maim = maim * (maim[..., [3, 5]].sum(-1, keepdim=True) + maim[..., [2, 4]].sum(-1, keepdim=True) < 2)
+        self.cut = torch.where(mask.view(n, 1, 1), maim, self.cut)
         self.down = torch.where(m, 0.0, self.down)
 
     def action_to_target(self, a):
         """[-1,1] action -> joint angles; 0 is the guard stance."""
         a = a.clamp(-1, 1)
         return self.adef + torch.where(a > 0, a * (self.ahi - self.adef), a * (self.adef - self.alo))
+
+    # -- cuts --------------------------------------------------------------
+    def gone(self):
+        """(n,2,10): 1 for bodies no longer connected to the trunk."""
+        off = (self.cut >= 1).float()
+        up = off[..., 2::2]                                 # upper arms and thighs
+        low = torch.maximum(off[..., 3::2], up)             # losing those takes the rest too
+        return torch.cat((torch.zeros_like(off[..., :2]), torch.stack((up, low), -1).flatten(-2)), -1)
 
     # -- physics ---------------------------------------------------------
     def _caps_world(self, x, q):
@@ -353,7 +383,7 @@ class Sim:
         b = X + qrot(Q, self.cb.repeat(1, 2, 1).expand(n, -1, -1))
         return a, b
 
-    def _broadphase(self, x, q, v):
+    def _broadphase(self, x, q, capon):
         """Pick the KPAIRS closest red/blue capsule pairs."""
         n = x.shape[0]
         a, b = self._caps_world(x, q)
@@ -361,9 +391,11 @@ class Sim:
         ey = lambda t: t[:, None, NC:].expand(n, NC, NC, 3)
         p, r = seg_seg(ex(a), ex(b), ey(a), ey(b))
         dist = (p - r).square().sum(-1).clamp_min(1e-12).sqrt() - self.crad[:, None] - self.crad[None]
+        dist = dist + 100 * (1 - capon[:, 0, :, None] * capon[:, 1, None])
         return dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices
 
-    def _substep(self, x, q, v, w, qt, pairs, best, bestp, clash, clashp):
+    def _substep(self, x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, clash, clashp):
+        """att, motor (n,18,1): joint attached, motor strength. gon, pon: usable contacts."""
         n = x.shape[0]
         # integrate
         x0, q0 = x, q
@@ -388,7 +420,7 @@ class Sim:
         dist = d.square().sum(-1, keepdim=True).clamp_min(1e-10).sqrt()
         nrm = d / dist
         depth = (self.crad[ia] + self.crad[ib]).unsqueeze(-1) - dist
-        hit = depth > 0
+        hit = (depth > 0) & pon.unsqueeze(-1)
         ra, rb = pa - Xa, pb - Xb
         va = take(v, ba) + cross(take(w, ba), ra)
         vb = take(v, bb) + cross(take(w, bb), rb)
@@ -423,6 +455,8 @@ class Sim:
         s, k = score.max(-1)
         newp = take(pa, k)
         bestp = torch.where((s > best).unsqueeze(-1), newp, bestp)
+        victim = torch.cat((torch.gather(ib, 1, k[:, :2]), torch.gather(ia, 1, k[:, 2:])), 1)
+        bestc = torch.where(s > best, victim, bestc)
         best = torch.maximum(best, s)
         cs, ck = torch.where(h & a_blade & b_blade, speed, 0.0).max(-1, keepdim=True)
         clashp = torch.where(cs > clash, take(pa, ck).squeeze(1), clashp)
@@ -435,7 +469,7 @@ class Sim:
         on = (p[..., :2].square().sum(-1, keepdim=True) < ARENA_R ** 2) & (p[..., 2:] > -0.25)
         r = r - up * self.grad
         depth = self.grad - p[..., 2:]
-        touch = on & (depth > 0)
+        touch = on & (depth > 0) & gon
         gim, gI = self.im[:, self.gbody], iIw[:, self.gbody]
         rn = cross(r, up.expand_as(r))
         ln = torch.where(touch, depth.clamp(max=8 * H), 0.0) / (gim + dot(rn, sym_mul(gI, rn)))
@@ -467,16 +501,16 @@ class Sim:
             tgt = torch.where(out, lim, qt[:, c["j"]])
             err = qvec2(qmul(rq, qconj(qexp(tgt))))
             dq = qvec2(qmul(rq, qconj(rq0)))
-            kp = torch.where(out, 4000.0, c["kp"]) * H * H
+            kp = torch.where(out, 4000.0, c["kp"] * motor[:, c["j"]]) * H * H
             kd = torch.where(out, 20.0, c["kd"]) * H
-            tau = torch.where(out, 1500.0, c["tau"]) * H * H
+            tau = torch.where(out, 1500.0, c["tau"] * motor[:, c["j"]]) * H * H
             Ra = qmat(qa)
             W = sym_conj(Sa + Sb, Ra)
             g = 1 / (kp + kd)
             o = torch.zeros_like(g[..., 0])
             W = W + torch.stack((g[..., 0], o, o, g[..., 1], o, g[..., 2]), -1)
             l = sym_solve(W, -(kp * err + kd * dq) * g)
-            l = torch.maximum(torch.minimum(l, tau), -tau)
+            l = torch.maximum(torch.minimum(l, tau), -tau) * att[:, c["j"]]
             lw = (Ra * l.unsqueeze(-2)).sum(-1)
             qa = qapply(qa, -sym_mul(Sa, lw))
             qb = qapply(qb, sym_mul(Sb, lw))
@@ -487,14 +521,14 @@ class Sim:
             K = sym_skew(Sa, ra) + sym_skew(Sb, rb)
             m = (ma + mb).squeeze(-1).expand_as(o)
             K = K + torch.stack((m, o, o, m, o, m), -1)
-            P = -sym_solve(K, C)
+            P = -sym_solve(K, C) * att[:, c["j"]]
             x = x.index_copy(1, a, xa - ma * P).index_copy(1, b, xb + mb * P)
             q = q.index_copy(1, a, qapply(qa, -sym_mul(Sa, cross(ra, P)))) \
                 .index_copy(1, b, qapply(qb, sym_mul(Sb, cross(rb, P))))
 
         v = ((x - x0) / H).clamp(-25, 25) * 0.9998
         w = (qvec2(qmul(q, qconj(q0))) / H).clamp(-45, 45) * 0.9995
-        return x, q, v, w, best, bestp, clash, clashp, foot
+        return x, q, v, w, best, bestp, bestc, clash, clashp, foot
 
     def tick(self, target):
         """Advance 1/60 s with joint targets (n,2,19). Returns per-tick events."""
@@ -505,29 +539,41 @@ class Sim:
         qt[..., self.act_idx] = target
         qt = qt.view(n, 2 * NJ, 3)
         x, q, v, w = self.x, self.q, self.v, self.w
-        pairs = self._bp(x, q, v)
+        gone = self.gone()
+        att = (self.cut[..., 1:] < 1).float().view(n, 2 * NJ, 1)
+        motor = (1 - (1 - LIMP) * gone[..., 1:]).view(n, 2 * NJ, 1)
+        capon = 1 - gone[..., self.cbody]
+        gon = torch.ones(n, 2, self.ng, dtype=torch.bool, device=self.device)
+        gon[..., -len(_LOOSE):] = gone[..., self.loose] > 0
+        gon = gon.view(n, 2 * self.ng, 1)
+        pairs = self._bp(x, q, capon)
+        pon = (torch.gather(capon[:, 0], 1, torch.div(pairs, NC, rounding_mode="floor"))
+               * torch.gather(capon[:, 1], 1, pairs % NC)) > 0
         best = torch.zeros(n, 4, device=self.device)
         bestp = torch.zeros(n, 4, 3, device=self.device)
+        bestc = torch.zeros(n, 4, dtype=torch.long, device=self.device)
         clash, clashp = torch.zeros(n, 1, device=self.device), torch.zeros(n, 3, device=self.device)
         foot = 0
         for _ in range(SUBSTEPS):
-            x, q, v, w, best, bestp, clash, clashp, f = self._sub(
-                x, q, v, w, qt, pairs, best, bestp, clash, clashp)
+            x, q, v, w, best, bestp, bestc, clash, clashp, f = self._sub(
+                x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, clash, clashp)
             foot = foot + f
         self.x, self.q, self.v, self.w = x, q, v, w
-        self.foot = (foot > 0).float()
+        self.foot = (foot > 0).float() * (1 - gone[..., [7, 9]])
 
         best = best.view(n, 2, 2)
         live = (self.cool <= 0) & (best > 0)
-        dmg = torch.where(live, HIT_DAMAGE * best, 0.0)            # by attacker, by blade
+        part = self.cpart[bestc].view(n, 2, 2)
+        dmg = torch.where(live, best / self.tough[part], 0.0)   # by attacker, by blade
         self.cool = torch.where(live, HIT_COOLDOWN, (self.cool - TICK).clamp_min(0))
-        self.hp = (self.hp - dmg.sum(-1).flip(1)).clamp_min(0)
+        before = self.cut
+        self.cut = before.scatter_add(2, part.flip(1), dmg.flip(1)).clamp(max=1)
 
         head = self.head()
         X = x.view(n, 2, NB, 3)
         low = (X[:, :, 0, 2] < 0.5) | (X[:, :, 1, 2] < 0.75) | (head[..., 2] < 0.9)
         self.down = torch.where(low, self.down + TICK, 0.0)
-        return dict(dmg=dmg, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp)
+        return dict(dmg=dmg, cuts=self.cut - before, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp)
 
     # -- queries ---------------------------------------------------------
     def robots(self):

@@ -33,8 +33,9 @@ def model_json():
         head=[0, 0, 1.68], hand=S.HAND, tip=S._blade_tip(1), foot_pitch=S.FOOT_PITCH,
         stand_x=s.stand_x.tolist(), stand_q=s.stand_q.tolist(),
         arena=S.ARENA_R, tick=S.TICK, substeps=S.SUBSTEPS, h=S.H, chunk=S.CHUNK, grav=S.GRAV,
-        mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, kpairs=S.KPAIRS, max_hp=S.MAX_HP,
-        smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, hit_damage=S.HIT_DAMAGE, hit_cooldown=S.HIT_COOLDOWN,
+        parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP,
+        mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, kpairs=S.KPAIRS,
+        smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, hit_cooldown=S.HIT_COOLDOWN,
         layers=[OBS_DIM, *HIDDEN, ACT_DIM]))
 
 
@@ -61,7 +62,7 @@ def state(default):
             lines = f.read_text().splitlines()
             for l in lines[::max(1, len(lines) // 200)] + lines[-1:]:
                 r = json.loads(l)
-                rows.append({k: round(r[k], 4) for k in ("iter", "steps", "seconds", "dmg", "blades", "ringout", "knockdown", "timeout", "red", "blue", "speed")})
+                rows.append({k: round(r[k], 4) for k in ("iter", "steps", "seconds", "cuts", "beheaded", "halved", "disarmed", "ringout", "knockdown", "timeout", "red", "blue", "speed")})
         runs[d.name] = dict(ckpts=[p.stem for p in sorted(d.glob("ckpt_*.pt"))], metrics=rows)
     return dict(runs=runs, default=default)
 

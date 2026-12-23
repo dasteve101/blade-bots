@@ -36,9 +36,11 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 
 ## Rules
 
-- 100 HP. A blade does damage when it meets the other body at more than 3.5 m/s;
-  faster hits and head hits hurt more. Each blade can score twice a second at most.
-- You also lose by falling off the edge or by staying down on the floor.
+- There is no health. A blade moving faster than 3.5 m/s cuts what it hits, and
+  cuts deepen until the part comes off. Faster swings cut deeper; thighs and the
+  trunk are tougher than forearms. A lost arm takes its blade with it.
+- You lose when you are beheaded, cut in half, left with no arms, off the edge,
+  or down on the floor, which is what usually follows losing a leg.
 
 ## How it works
 
@@ -46,7 +48,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 |---|---|
 | `combat/sim.py` | Rigid-body physics for thousands of fights at once, in PyTorch |
 | `combat/env.py` | What a robot sees, the rules, the rewards |
-| `combat/policy.py` | The brains: 243 inputs, two layers of 256, 38 outputs (138k weights) |
+| `combat/policy.py` | The brains: 277 inputs, two layers of 256, 38 outputs (147k weights) |
 | `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
 | `combat/export.py`, `combat/serve.py` | Checkpoints to browser files |
 | `web/sim.js` | The same physics and rules for one fight, in JavaScript |
@@ -56,7 +58,8 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 Each robot has 10 rigid bodies and 19 driven joint axes. Blades are part of the
 forearms and feet are part of the shins, so there are no wrists or ankles to
 learn. A brain sees the positions, joint angles and velocities of its own body,
-the opponent's body and blades, both health bars and the edge of the disc. It
+the opponent's body and blades, how deeply each part of both robots is cut,
+what is missing, and the edge of the disc. It
 runs 30 times a second and outputs a batch of two joint targets, one for each
 60 Hz tick.
 

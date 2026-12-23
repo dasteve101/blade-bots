@@ -120,7 +120,7 @@ def main():
                     learn[rows[g], g % 2] = 0
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
-            stat = torch.zeros(13, device=dev)
+            stat = torch.zeros(15, device=dev)
             with torch.no_grad():
                 for t in range(T):
                     o = env.obs()
@@ -145,16 +145,16 @@ def main():
                     stat[1] += (main_d * info["length"][:start]).sum()
                     stat[2] += (main_d * info["won"][:start, 0]).sum()
                     stat[3] += (main_d * info["won"][:start, 1]).sum()
-                    stat[4] += (main_d * info["fight_dmg"][:start].sum(-1)).sum()
-                    for k in range(1, 5):
-                        stat[4 + k] += (info["reason"][:start] == k).sum()
+                    stat[4] += (main_d * info["lost_parts"][:start].sum(-1)).sum()
+                    for k in range(1, 7):
+                        stat[8 + k] += (info["reason"][:start] == k).sum()
                     fd = d[rows]
                     fw = info["won"][rows]
                     s_ = side[:, None].expand(G, ng)
-                    stat[9] += fd.sum()
-                    stat[10] += (fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1)).sum()
-                    stat[11] += (fd & fw.gather(-1, s_[..., None]).squeeze(-1)).sum()
-                    stat[12] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
+                    stat[5] += fd.sum()
+                    stat[6] += (fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1)).sum()
+                    stat[7] += (fd & fw.gather(-1, s_[..., None]).squeeze(-1)).sum()
+                    stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
                     env.reset(d)
                 buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
                 adv = torch.zeros(T, P, B, device=dev)
@@ -217,17 +217,17 @@ def main():
             e = max(c[0], 1)
             dt = time.time() - t0
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
-                       dmg=c[4] / e, **{REASONS[k]: c[4 + k] / e for k in range(1, 5)},
-                       vs_past=c[10] / max(c[10] + c[11], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
-                       speed=c[12], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
+                       cuts=c[4] / e, **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
+                       vs_past=c[6] / max(c[6] + c[7], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
+                       speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             if it % 10 == 0 or it <= it0 + 3:
-                print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s dmg {rec['dmg']:6.1f}  "
-                      f"blades {rec['blades']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
+                print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f}  "
+                      f"head {rec['beheaded']:.2f} half {rec['halved']:.2f} arms {rec['disarmed']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
                       f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
-            meta = dict(iter=it, steps=steps, lr=lr, rivals=P == 2, seconds=rec["seconds"], dmg=rec["dmg"])
+            meta = dict(iter=it, steps=steps, lr=lr, rivals=P == 2, seconds=rec["seconds"])
             if it % a.save_every == 0 or it == it0 + 1:
                 f = out / f"ckpt_{it:06d}.pt"
                 save(f, brains, None, meta)

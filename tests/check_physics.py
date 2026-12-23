@@ -58,7 +58,8 @@ for i in range(150):
         t = s.action_to_target(torch.randn(64, 2, ACT, device=dev))
     ev = s.tick(t)
     hits += ev["dmg"].sum().item()
-    worst = max(worst, s.joint_error().quantile(0.999).item())
+    whole = s.joint_error()[s.cut[..., 1:] < 1]              # joints nobody has cut
+    worst = max(worst, whole.quantile(0.999).item())
 fin = all(torch.isfinite(a).all().item() for a in (s.x, s.q, s.v, s.w))
 check("finite under random actions", fin)
 check("joints closed under random actions", worst < 0.05, f"p99.9 gap {worst:.4f} m")
@@ -72,11 +73,27 @@ s.x[:, NB:] = s.x[:, NB:] * 1.0
 mid = (s.x[:, 0] - s.x[:, NB]) * torch.tensor([1., 1., 0.], device=dev)
 s.x[:, NB:] += (mid * (1 - 0.7 / mid.norm(dim=-1, keepdim=True)))[:, None]
 hp = 0.
+s.cut[:] = 0
 for i in range(90):
     a = torch.zeros(64, 2, ACT, device=dev)
     a[..., 3:11] = 1.0 if (i // 10) % 2 else -1.0
     hp += s.tick(s.action_to_target(a))["dmg"].sum().item()
-check("swinging blades at close range deal damage", hp > 0, f"{hp/64:.1f} hp per env")
+check("swinging blades at close range deal damage", hp > 0, f"{hp/64:.2f} parts' worth per env")
+
+# 6. cutting: the limb leaves, the rest stays joined, and loose blades stay on the floor
+s.reset(all_, noise=0.0)
+s.cut[:, :, 2] = 1.0                                   # left arm off at the shoulder
+s.cut[:, 0, 7] = 1.0                                   # red also loses a shin
+for i in range(90):
+    s.tick(s.adef.expand(64, 2, ACT))
+gap = s.joint_error()
+_, tip = s.blades()
+check("a severed arm comes away", gap[:, :, 1].min() > 0.3, f"shoulder gap {gap[:, :, 1].min():.2f} m")
+keep = [0, 2, 3, 4, 5, 7, 8]
+check("everything else stays joined", gap[:, :, keep].max() < 0.02, f"max gap {gap[:, :, keep].max():.4f} m")
+check("the loose blade lies on the floor", tip[:, :, 0, 2].abs().max() < 0.15, f"tip height {tip[:, :, 0, 2].min():.3f}..{tip[:, :, 0, 2].max():.3f} m")
+g = s.gone()
+check("losing the upper arm takes the forearm", bool((g[:, :, 2:4] == 1).all() and (g[:, :, 4:6] == 0).all()))
 
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))
