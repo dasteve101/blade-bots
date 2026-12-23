@@ -305,6 +305,8 @@ class Sim:
 
         self.stand_x, self.stand_q = self._stand_pose()
         self.odd_x, self.odd_q, self.odd_t = self._odd_poses(8192)
+        self.odd_v = self.odd_w = torch.zeros(8192, NB, 3, device=device)
+        self.n_odd = 8192                                   # any poses after these come from get-up moves
         z = lambda *s: torch.zeros(n, *s, device=device)
         self.x, self.q, self.v, self.w = z(20, 3), z(20, 4), z(20, 3), z(20, 3)
         self.q[..., 0] = 1
@@ -354,6 +356,11 @@ class Sim:
         x[..., 2] += 0.02 - low.amin(1, keepdim=True)
         return x, q, t
 
+    def add_moves(self, bank):
+        """Half of all awkward starts will be moments from these get-up moves (see getup.py)."""
+        for name, k in (("odd_x", "x"), ("odd_q", "q"), ("odd_v", "v"), ("odd_w", "w"), ("odd_t", "t")):
+            setattr(self, name, torch.cat((getattr(self, name)[:self.n_odd], bank[k].to(self.device))))
+
     def reset(self, mask, noise=1.0):
         """Respawn the masked envs: robots face each other at a random spot."""
         n, d = self.n, self.device
@@ -370,7 +377,11 @@ class Sim:
         o = torch.zeros_like(yaw)
         qy = torch.stack((torch.cos(yaw / 2), o, o, torch.sin(yaw / 2)), -1)[:, :, None].expand(-1, -1, NB, -1)
         odd = ((torch.rand(n, 2, device=d) < self.odd_start) & (noise >= 1)) | practice[:, None]
-        pick = torch.randint(0, len(self.odd_x), (n, 2), device=d)
+        pick = torch.randint(0, self.n_odd, (n, 2), device=d)
+        moves = torch.zeros_like(odd)
+        if len(self.odd_x) > self.n_odd:
+            moves = torch.rand(n, 2, device=d) < 0.5
+            pick = torch.where(moves, torch.randint(self.n_odd, len(self.odd_x), (n, 2), device=d), pick)
         o_ = odd[..., None, None]
         x = qrot(qy, torch.where(o_, self.odd_x[pick], self.stand_x))
         x = x + torch.cat((pos, o[..., None]), -1)[:, :, None]
@@ -379,14 +390,15 @@ class Sim:
         self.x = torch.where(m, x.flatten(1, 2), self.x)
         self.q = torch.where(m, q.flatten(1, 2), self.q)
         kick = torch.randn(n, 2, 1, 3, device=d).expand(-1, -1, NB, -1).flatten(1, 2) * 0.25 * noise
+        kick = kick + (qrot(qy, self.odd_v[pick]) * o_).flatten(1, 2)
         self.v = torch.where(m, kick, self.v)
-        self.w = torch.where(m, 0.0, self.w)
+        self.w = torch.where(m, (qrot(qy, self.odd_w[pick]) * o_).flatten(1, 2), self.w)
         self.target = torch.where(m, torch.where(odd[..., None], self.odd_t[pick], self.adef), self.target)
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
         self.beaten = self.beaten & ~m
         self.assist = torch.where(m, self.assist_max * (0.7 + 0.3 * torch.rand(n, 2, device=d))
-                                  * (torch.rand(n, 2, device=d) > 0.15), self.assist)      # some always go without
+                                  * (torch.rand(n, 2, device=d) > torch.where(moves, 0.5, 0.15)), self.assist)      # some always go without
         self.sealed = self.sealed & ~mask
         # In training some robots start already maimed, to learn to cope with it.
         # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin

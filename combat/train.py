@@ -87,6 +87,9 @@ def main():
 
     N, T = a.envs, a.horizon
     env = FightEnv(N, dev)
+    moves = Path("runs/getup_moves.pt")
+    if moves.exists():
+        env.sim.add_moves(torch.load(moves, weights_only=True))
     full_rules = env.down_limit, env.sim.odd_start, env.sim.practice
 
     def set_lesson(n):
@@ -129,7 +132,7 @@ def main():
     def logp_of(mu, std, act):
         return (-0.5 * ((act - mu) / std).square() - std.log() - 0.5 * math.log(2 * math.pi)).sum(-1)
 
-    trend = 0.45                                        # running success rate of helped robots
+    trend = 0.33                                        # running success rate of helped robots
     log = open(out / "metrics.jsonl", "a")
     t_start = time.time()
     it = it0
@@ -269,9 +272,9 @@ def main():
                     print(f"generation {it}: lesson {lesson}, " + ("fighting" if lesson == 2 else "getting up"), flush=True)
             elif lesson == 3 and helped >= 30:
                 trend += 0.1 * ((c[17] - c[18]) / helped - trend)
-                if trend > 0.6:
+                if trend > 0.45:
                     env.sim.assist_max = max(0.0, env.sim.assist_max - 0.003)
-                elif trend < 0.3:
+                elif trend < 0.2:
                     env.sim.assist_max = min(ASSIST, env.sim.assist_max + 0.003)
             assist = env.sim.assist_max if lesson == 3 else assist
             meta = dict(iter=it, steps=steps, lr=lr, lesson=lesson, assist=assist, rivals=P == 2, seconds=rec["seconds"])
