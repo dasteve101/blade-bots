@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { buildWorld, buildRobot, Sparks, buildPost } from "./world.js";
+import { buildWorld, buildRobot, Sparks, Trails, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
 import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS } from "./sim.js";
 import { makeBrains } from "./brain.js";
@@ -9,25 +9,27 @@ const M = await (await fetch("data/model.json")).json();
 
 const renderer = new THREE.WebGLRenderer({ canvas: $("view"), antialias: false });
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.BasicShadowMap;
-const { scene, flash, sky } = buildWorld(M.arena);
+renderer.shadowMap.type = THREE.PCFShadowMap;
+const { scene, flash, sky } = buildWorld(M.arena, renderer);
 const robots = [buildRobot(scene, M, "red"), buildRobot(scene, M, "blue")];
 const parts = robots.flatMap((r) => r.bodies.slice(0, 10)), heads = robots.map((r) => r.bodies[10]);
-const sparks = new Sparks(scene, M.arena);
+const sparks = new Sparks(scene, M.arena), trails = new Trails(scene, M);
 const post = buildPost();
 const hud = new Hud($("hud"));
 const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 200);
 camera.up.set(0, 0, 1);
 
-const LINES = [240, 360, 160];
+// lines of picture: standard and sharp; the status bar keeps its own chunky pixels
+const LINES = [480, 720], HUD_LINES = 240;
 let res = 0;
 function resize() {
   // in portrait, size by width instead so the status bar still fits
-  const aspect = innerWidth / innerHeight, h = Math.round(Math.max(LINES[res], LINES[res] / aspect)), w = Math.round(h * aspect);
+  const aspect = innerWidth / innerHeight, size = (n) => { const h = Math.round(Math.max(n, n / aspect)); return [Math.round(h * aspect), h]; };
+  const [w, h] = size(LINES[res]);
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
-  post.rt.setSize(w, h);
-  hud.size(w, h);
+  post.setSize(w, h);
+  hud.size(...size(HUD_LINES));
   camera.aspect = w / h;
   const side = Math.tan((25 * Math.PI) / 180);              // always see at least 50 degrees across
   camera.fov = Math.max(72, (Math.atan(side / camera.aspect) * 360) / Math.PI);
@@ -331,6 +333,16 @@ function chart(rows) {
       ["knockdown", "going down"], ["ringout", "ring-out"], ["timeout", "time"]].map(([k, t]) => `${t} ${(last[k] * 100).toFixed(0)}%`).join(", ") + ".";
 }
 
+// ---- keep it smooth: a device that cannot manage the full picture gets a smaller one -----
+let slow = 0, seen = 0;
+function pace(dt) {
+  if (document.hidden || LINES[0] <= 300 || res) return;
+  seen++; slow += dt > 0.03;
+  if (seen < 90) return;
+  if (slow > 60) { LINES[0] = LINES[0] > 400 ? 360 : 300; resize(); }
+  seen = slow = 0;
+}
+
 // ---- main loop ------------------------------------------------------------------------------
 const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
 let then = performance.now(), endWait = 0, counted = null;
@@ -342,6 +354,7 @@ function loop(now) {
   if (frames.length) {
     head = Math.min(head + sdt * 60, frames.length - 1);
     pose(head);
+    trails.update(frames, head);
     showWounds(frames[Math.floor(head)]);
     while (done < Math.floor(head)) { done++; effects(frames[done], frames[done - 1]); }
     if (over && head >= frames.length - 1) {
@@ -357,8 +370,8 @@ function loop(now) {
   sky.position.copy(camera.position);
   renderer.setRenderTarget(post.rt);
   renderer.render(scene, camera);
-  renderer.setRenderTarget(null);
-  renderer.render(post.scene, post.cam);
+  post.render(renderer);
+  pace(dt);
 
   const cur = frames[Math.floor(head)];
   const tick = ended ? result.tick : head;

@@ -28,7 +28,7 @@ You can train and watch at the same time. Each new fight loads the newest brain.
 ## Watching
 
 Click to capture the mouse, then fly with WASD, Space/C for up/down, Shift for
-speed. N new fight, P pause, F slow motion, O auto camera, V pixel size, H HUD,
+speed. N new fight, P pause, F slow motion, O auto camera, V picture quality, H HUD,
 K sound, M menu. The mouse wheel zooms the auto camera. In the menu you can pit
 any generation against any other.
 
