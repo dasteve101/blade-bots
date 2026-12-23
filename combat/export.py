@@ -45,7 +45,10 @@ def brain_bytes(path, side):
     parts = [b["mean"][i], (b["var"][i] + 1e-4).rsqrt()]
     for l in range(len(HIDDEN) + 1):
         parts += [b[f"actor.w.{l}"][i], b[f"actor.b.{l}"][i]]
-    return np.concatenate([p.numpy().astype("<f4").ravel() for p in parts]).tobytes()
+    w = np.concatenate([p.numpy().astype("<f4").ravel() for p in parts])
+    if not np.isfinite(w).all():
+        raise ValueError(f"{path} contains broken weights")
+    return w.tobytes()
 
 
 def state(default):
@@ -67,13 +70,18 @@ def main():
     ap = argparse.ArgumentParser(description="write a static, Python-free copy of the game to dist/")
     ap.add_argument("--run", default="main")
     ap.add_argument("--keep", type=int, default=12, help="how many checkpoints to include")
+    ap.add_argument("--add", action="store_true", help="keep the generations already in dist/ and add only the newest")
     a = ap.parse_args()
     st = state(a.run)
     if a.run not in st["runs"]:
         raise SystemExit(f"no trained run called {a.run!r}")
     r = st["runs"] = {a.run: st["runs"][a.run]}
     c = r[a.run]["ckpts"]
-    if len(c) > a.keep:
+    old = ROOT / "dist" / "data" / "state.json"
+    if a.add and old.exists():
+        have = json.loads(old.read_text())["runs"].get(a.run, {}).get("ckpts", [])
+        c = [x for x in c if x in have or x == c[-1]]
+    elif len(c) > a.keep:
         c = [c[round(i * (len(c) - 1) / (a.keep - 1))] for i in range(a.keep)]
     r[a.run]["ckpts"] = c
     dist = ROOT / "dist"

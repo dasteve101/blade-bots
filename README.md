@@ -20,7 +20,7 @@ Then:
     ./run.sh train                 # learn on the GPU; Ctrl-C to stop, run again to resume
     ./run.sh train --rivals        # fork the shared brain into separate red and blue brains
     ./run.sh watch                 # then open http://127.0.0.1:8666
-    ./run.sh export                # static site in dist/, no Python needed
+    ./run.sh export                # static site in dist/, no Python needed (--add: append newest)
     ./run.sh check                 # physics tests, and browser port vs Python
 
 You can train and watch at the same time. Each new fight loads the newest brain.
