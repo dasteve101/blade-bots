@@ -1,5 +1,6 @@
 """Physics sanity checks. Run: ./run.sh check   (add 'cpu' to avoid the GPU)"""
 import sys
+import math
 import torch
 from combat.sim import Sim, crossing, qrot, ACT, ARENA_R, GRAV, H, MASS, NB, TICK
 
@@ -193,13 +194,13 @@ low = t.x[:, 0, 2]
 check("past the edge of a small disc is thin air", low[:256].max() < 0 and low[256:].min() > 0.5, f"hips {low[:256].max():.2f} m against {low[256:].min():.2f} m on the full disc")
 
 # 12. what winning pays, and that only feet belong on the floor
-def prize(how):
+def prize(how, at=15.0):
     torch.manual_seed(5)
     e = FightEnv(64, dev, compile=False)
     e.sim.practice = e.sim.odd_start = 0.0
     e.reset(torch.ones(64, dtype=torch.bool, device=dev))
     e.sim.cut[:] = 0
-    e.t[:] = 1
+    e.t[:] = at * 30 - 1
     if how == "edge":
         e.sim.x[:, NB:, 2] -= 3
         e.sim.x[:, NB:, :2] *= 20 / e.sim.x[:, NB:NB + 1, :2].norm(dim=-1, keepdim=True)
@@ -307,6 +308,13 @@ for way in (-eps, eps):
 off = (0.2 * (seen[1] - seen[0]) / (2 * eps) - o0[..., -12:]).abs() * (o0[..., at].abs() < 5.9)
 check("each robot sees how fast and which way all four blade tips move", off.max() < 0.01 and o0[..., -12:].abs().max() > 0.5,
       f"tips at up to {5 * o0[..., -12:].abs().max():.0f} m/s, largest error {5 * off.max():.3f} m/s")
+
+# 15. a quick win pays more, a slow one less, and the loser's side of it never depends on the time
+pay = {at: prize("cut", at)[0] - prize("none", at)[0] for at in (1.0, 5.0, 15.0, 30.0, 59.0)}
+extra = [pay[at][0].item() - pay[15.0][0].item() for at in pay]
+want = [5 * (math.exp(-at / 20) - math.exp(-.75)) / (math.exp(-.75) - math.exp(-3)) for at in pay]
+check("a win pays more the sooner it comes, a loss costs the same", max(abs(a - b) for a, b in zip(extra, want)) < 1e-3
+      and max(abs(p[1] - pay[15.0][1]).item() for p in pay.values()) < 1e-3, f"extra {[round(v, 2) for v in extra]} at {list(pay)} s, loser {pay[1.0][1].item():.2f}")
 
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

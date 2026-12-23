@@ -43,7 +43,8 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 - The fight runs on for about three seconds after a win, and the winner is trained
   to stay on its feet.
 - You lose when you are beheaded, cut in half, left with no arms, off the edge,
-  or touching the floor with more than your feet for 4 seconds. Crouching is fine. A fight lasts a minute at most. About a third of training fights are on
+  or touching the floor with more than your feet for 4 seconds. Crouching is fine. A fight lasts a minute at most, and in training a quick win
+  pays more than a slow one. About a third of training fights are on
   smaller discs, and going over the edge costs most, so that they learn to push. In training many robots start tilted or
   lying down, so that they learn to get up.
 

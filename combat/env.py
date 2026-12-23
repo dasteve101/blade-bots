@@ -1,4 +1,5 @@
 """Fight rules, observations and rewards on top of the physics."""
+import math
 import torch
 from .sim import (Sim, ACT, ARENA_R, CHUNK, DOWN_SECONDS, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
 
@@ -22,6 +23,7 @@ AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the
 WIN = 10.0                                                  # for winning by cutting
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
+EVEN, SLOW, FADE = 15.0, 5.0, 20.0                          # s: a win pays extra before EVEN and less after, SLOW less at the time limit
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -103,6 +105,12 @@ class FightEnv:
             0.2 * f(vec(swing) * arm), 0.2 * f(vec(opp(swing)) * opp(arm)),       # 12
         ]
         return torch.cat(parts, -1).clamp(-10, 10)
+
+    def haste(self):
+        """(n,) What the winner gets for being quick: decays exponentially, 0 at EVEN seconds, -SLOW when time runs out."""
+        curve = lambda t: math.exp(-t / FADE)
+        end = self.max_steps * DT
+        return SLOW * ((-self.t * DT / FADE).exp() - curve(EVEN)) / (curve(EVEN) - curve(end))
 
     def judge(self):
         """Who has lost (n,2), why (index into REASONS), and whether time ran out."""
@@ -186,7 +194,8 @@ class FightEnv:
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
-                  - 5.0 * timeout.float()[:, None])
+                  + won.float() * self.haste()[:, None]     # only the winner's, or losing fast would pay
+                  - SLOW * timeout.float()[:, None])
         if self.style:
             reward = reward + self.taste(X, V, W, dirn, kick, stabs)
         # after the win: stand upright and calm
