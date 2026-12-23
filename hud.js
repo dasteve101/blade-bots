@@ -50,7 +50,9 @@ export class Hud {
       const hp = s.hp.map((v) => `${Math.ceil(v)}%`);
       this.text(hp[0], 8, y + 5, red, 2);
       this.text(hp[1], W - 9 - this.width(hp[1], 2), y + 5, blue, 2);
-      this.text(s.red, 62, y + 5, "#d8c8b0"); this.text(s.blue, W - 63 - this.width(s.blue), y + 5, "#d8c8b0");
+      if (62 + this.width(s.red) < side - 4) {            // no room for names on a narrow phone
+        this.text(s.red, 62, y + 5, "#d8c8b0"); this.text(s.blue, W - 63 - this.width(s.blue), y + 5, "#d8c8b0");
+      }
       const bw = side - 12;
       for (const [i, x, col] of [[0, 6, "#d82018"], [1, W - 6 - bw, "#4468e0"]]) {
         g.fillStyle = "#140f0c"; g.fillRect(x, y + 24, bw, 5);
@@ -66,6 +68,6 @@ export class Hud {
       this.center(s.big, H * 0.16, s.bigColor, 3);
       if (s.sub) this.center(s.sub, H * 0.16 + 28, "#e0d0b8", 1);
     }
-    if (s.hint) this.center(s.hint, 8, "#c8b8a0", 1);
+    if (s.hint) this.center(s.hint, s.hintLow ? y - 12 : 8, "#c8b8a0", 1);
   }
 }

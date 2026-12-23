@@ -23,12 +23,15 @@ camera.up.set(0, 0, 1);
 const LINES = [240, 360, 160];
 let res = 0;
 function resize() {
-  const h = LINES[res], w = Math.round((h * innerWidth) / innerHeight);
+  // in portrait, size by width instead so the status bar still fits
+  const aspect = innerWidth / innerHeight, h = Math.round(Math.max(LINES[res], LINES[res] / aspect)), w = Math.round(h * aspect);
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
   post.rt.setSize(w, h);
   hud.size(w, h);
   camera.aspect = w / h;
+  const side = Math.tan((25 * Math.PI) / 180);              // always see at least 50 degrees across
+  camera.fov = Math.max(72, (Math.atan(side / camera.aspect) * 360) / Math.PI);
   camera.updateProjectionMatrix();
 }
 addEventListener("resize", resize);
@@ -151,10 +154,13 @@ function effects(f) {
 // ---- camera and controls -----------------------------------------------------------
 const keys = new Set();
 let yaw = 0, pitch = 0, auto = true, orbit = 0, showHud = true;
+let elev = 0.18, zoom = 1, spin = true;                     // orbit camera: height angle, distance factor, slow turn
+const setZoom = (z) => (zoom = Math.max(0.4, Math.min(4, z)));
 const locked = () => document.pointerLockElement === $("view");
+let touching = matchMedia("(hover: none) and (pointer: coarse)").matches;
 $("view").addEventListener("click", () => {
   wakeAudio();
-  if ($("menu").hidden) $("view").requestPointerLock()?.catch?.(() => {});
+  if ($("menu").hidden && !touching) $("view").requestPointerLock()?.catch?.(() => {});
 });
 document.addEventListener("pointerlockchange", () => { if (locked()) takeControl(); else keys.clear(); });
 function takeControl() {
@@ -167,6 +173,43 @@ addEventListener("mousemove", (e) => {
   yaw -= e.movementX * 0.0022;
   pitch = Math.max(-1.55, Math.min(1.55, pitch - e.movementY * 0.0022));
 });
+
+// Touch: one finger moves over a dome around the fight, two fingers pinch to zoom.
+const fingers = new Map(), fling = { x: 0, y: 0 };
+const spread = () => { const [a, b] = [...fingers.values()]; return Math.max(20, Math.hypot(a.x - b.x, a.y - b.y)); };
+function swing(dx, dy) {
+  const k = 3.6 / Math.min(innerWidth, innerHeight);        // a swipe across the screen is about half a turn
+  orbit -= dx * k;
+  elev = Math.max(0.03, Math.min(1.5, elev + dy * k * 0.7));
+}
+addEventListener("pointerdown", (e) => (touching = e.pointerType !== "mouse"), true);
+$("view").addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse") return;
+  $("view").setPointerCapture(e.pointerId);
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: e.timeStamp });
+  auto = true; spin = false; fling.x = fling.y = 0;
+});
+$("view").addEventListener("pointermove", (e) => {
+  const f = fingers.get(e.pointerId);
+  if (!f) return;
+  const before = fingers.size === 2 ? spread() : 0, dx = e.clientX - f.x, dy = e.clientY - f.y;
+  const dt = Math.max(1, e.timeStamp - f.t) / 1000;
+  fingers.set(e.pointerId, { x: e.clientX, y: e.clientY, t: e.timeStamp });
+  if (before) setZoom((zoom * before) / spread());
+  else if (fingers.size === 1) {
+    swing(dx, dy);
+    fling.x += (dx / dt - fling.x) * 0.4; fling.y += (dy / dt - fling.y) * 0.4;
+  }
+});
+for (const type of ["pointerup", "pointercancel"]) $("view").addEventListener(type, (e) => {
+  const f = fingers.get(e.pointerId);
+  if (!f) return;
+  if (type === "pointerup") wakeAudio();
+  if (fingers.size > 1 || e.timeStamp - f.t > 80) fling.x = fling.y = 0;   // only a real flick keeps gliding
+  fingers.delete(e.pointerId);
+});
+$("view").addEventListener("wheel", (e) => { if (auto) { setZoom(zoom * Math.exp(e.deltaY * 0.001)); e.preventDefault(); } }, { passive: false });
+
 const MOVE = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyC"];
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
@@ -176,15 +219,20 @@ addEventListener("keydown", (e) => {
   wakeAudio();
   switch (e.code) {
     case "KeyN": newFight(); break;
-    case "KeyP": paused = !paused; break;
-    case "KeyF": speed = speed === 1 ? 0.35 : speed === 0.35 ? 0.1 : 1; break;
-    case "KeyO": auto = true; break;
+    case "KeyP": togglePause(); break;
+    case "KeyF": cycleSpeed(); break;
+    case "KeyO": auto = spin = true; elev = 0.18; zoom = 1; break;
     case "KeyV": res = (res + 1) % LINES.length; resize(); break;
     case "KeyH": showHud = !showHud; break;
     case "KeyK": sound = !sound; break;
     case "KeyM": toggleMenu(); break;
   }
 });
+function togglePause() { paused = !paused; $("tPause").textContent = paused ? "Play" : "Pause"; }
+function cycleSpeed() { speed = speed === 1 ? 0.35 : speed === 0.35 ? 0.1 : 1; }
+for (const [id, act] of [["tMenu", () => toggleMenu()], ["tNew", newFight], ["tPause", togglePause], ["tSlow", cycleSpeed]])
+  $(id).onclick = (e) => { wakeAudio(); act(); e.currentTarget.blur(); };
+$("close").onclick = () => toggleMenu();
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("blur", () => keys.clear());
 
@@ -195,9 +243,14 @@ function moveCamera(dt) {
     mid.z = Math.max(0.2, Math.min(1, mid.z));
     const gap = parts[0].position.distanceTo(parts[10].position);
     focus.lerp(mid, 1 - Math.exp(-3 * dt));
-    orbit += dt * 0.18;
-    const r = Math.min(6, 2.4 + gap * 0.75);
-    camera.position.set(focus.x + Math.cos(orbit) * r, focus.y + Math.sin(orbit) * r, 1.75);
+    if (spin) orbit += dt * 0.18;
+    if (!fingers.size) {
+      swing(fling.x * dt, fling.y * dt);
+      const k = Math.exp(-5 * dt);
+      fling.x *= k; fling.y *= k;
+    }
+    const r = Math.min(6.2, 2.5 + gap * 0.75) * zoom, flat = Math.cos(elev) * r;
+    camera.position.set(focus.x + Math.cos(orbit) * flat, focus.y + Math.sin(orbit) * flat, Math.max(0.15, focus.z + Math.sin(elev) * r));
     camera.lookAt(focus);
     return;
   }
@@ -290,10 +343,11 @@ function loop(now) {
     big: notice ? "" : ended ? (result.winner ? `${result.winner} WINS` : "DRAW") : frames.length && head < 50 ? "FIGHT!" : "",
     bigColor: ended ? { red: "#ff5038", blue: "#7098ff" }[result.winner] ?? "#e8a030" : "#e8a030",
     sub: ended ? HOW[result.reason] : "",
-    hint: notice || (auto && showHud ? "CLICK TO FLY - WASD AND MOUSE - M FOR MENU" : ""),
+    hintLow: touching,          // the buttons sit at the top on phones
+    hint: notice || (!auto || !showHud || !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M FOR MENU"),
   });
 }
 await loadState();
 newFight();
 requestAnimationFrame(loop);
-window.__game = { camera, get backend() { return backend; }, get result() { return result; }, get auto() { return auto; }, get frames() { return frames; }, get head() { return head; }, pick, newFight };
+window.__game = { camera, get backend() { return backend; }, get result() { return result; }, get auto() { return auto; }, get orbit() { return { orbit, elev, zoom, spin }; }, get frames() { return frames; }, get head() { return head; }, pick, newFight };
