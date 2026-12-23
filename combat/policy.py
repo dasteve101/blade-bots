@@ -6,7 +6,7 @@ import torch.nn.functional as F
 from .env import OBS_DIM, ACT_DIM
 
 HIDDEN = (256, 256)
-EXTRA = 2       # further layers of the last width that add to what they are given: x + elu(W x + b)
+EXTRA = 4       # further layers of the last width that add to what they are given: x + elu(W x + b)
 
 
 class StackedMLP(nn.Module):
@@ -73,7 +73,7 @@ class Brains(nn.Module):
 
 
 def grow(state):
-    """Give brains saved before the extra layers existed those layers, as zeros: they act exactly as before."""
+    """Give brains saved with fewer extra layers the missing ones, as zeros: they act exactly as before."""
     state = dict(state)
     p, n = state["log_std"].shape[0], HIDDEN[-1]
     for net in ("actor", "critic"):
@@ -86,8 +86,10 @@ def grow(state):
 def grow_opt(opt, brains):
     """Line up a smaller network's Adam state with today's parameters; the new ones start fresh."""
     names = [k for k, _ in brains.named_parameters()]
-    old = [i for i, k in enumerate(names) if ".rw." not in k and ".rb." not in k]
     group = opt["param_groups"][0]
+    extra = lambda k: int(k.split(".")[-1]) if ".rw." in k or ".rb." in k else -1
+    had = EXTRA - (len(names) - len(group["params"])) // 4      # each has weights and biases, in actor and critic
+    old = [i for i, k in enumerate(names) if extra(k) < had]
     if len(group["params"]) == len(names):
         return opt
     assert len(group["params"]) == len(old)

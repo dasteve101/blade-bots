@@ -53,7 +53,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 |---|---|
 | `combat/sim.py` | Rigid-body physics for thousands of fights at once, in PyTorch |
 | `combat/env.py` | What a robot sees, the rules, the rewards |
-| `combat/policy.py` | The brains: 277 inputs, four layers of 256, 38 outputs (278k weights) |
+| `combat/policy.py` | The brains: 277 inputs, six layers of 256, 38 outputs (410k weights) |
 | `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
 | `combat/export.py`, `combat/serve.py` | Checkpoints to browser files |
 | `web/sim.js` | The same physics and rules for one fight, in JavaScript |
