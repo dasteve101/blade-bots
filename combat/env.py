@@ -32,6 +32,7 @@ class FightEnv:
         self.max_steps, self.down_limit = int(max_seconds / DT), down_limit
         self.t = torch.zeros(n, device=device)
         self.poise = 0.0                                    # extra pay for being on your feet (first lesson)
+        self.worst = torch.zeros(n, 2, device=device)       # highest the count got since each was last properly up
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
         self.lost_parts = torch.zeros(n, 2, device=device)
         self.value = torch.tensor(VALUE, device=device)
@@ -127,7 +128,6 @@ class FightEnv:
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
         gain, kick, kicks, stabs = 0, 0, 0, 0
         events = []
-        was_down = s.down
         for k in range(CHUNK):
             ev = s.tick(s.action_to_target(a[:, :, k]))
             gain = gain + (ev["cuts"] * self.value).sum(-1).flip(1)      # by attacker
@@ -137,6 +137,9 @@ class FightEnv:
             events.append(ev)
         self.t += 1
         maimed = s.gone()[..., 2:].amax(-1)
+        self.worst = torch.maximum(self.worst, s.down)
+        rose = (self.worst > 0.5) & (s.down == 0) & ~s.beaten
+        self.worst = torch.where(s.down == 0, 0.0, self.worst)
 
         tall = self.height()
         X, Q, V, W = s.robots()
@@ -186,9 +189,9 @@ class FightEnv:
         reward = torch.where(after[:, None], calm * winner, reward)
         info = dict(won=won, reason=reason, decided=decided, over=over,
                     stood=after_end & (winner & (s.down == 0)).any(-1), fell=after_end & ~(winner & (s.down == 0)).any(-1),
-                    # robots that started part way up: are they standing 2.5 s in?
-                    tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & (tall > 0.8) & ~s.beaten,
-                    rose=(was_down > 0.5) & (s.down == 0) & ~s.beaten,
+                    # robots that started part way up: are they on their feet 2.5 s in?
+                    tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & ~s.beaten,
+                    rose=rose,
                     counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
                     kicks=kicks, stabs=stabs, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
         return reward, end, info
@@ -199,6 +202,7 @@ class FightEnv:
         self.ground = torch.where(mask[:, None], 0.0, self.ground)
         self.met = torch.where(mask, self.gap() < STRIKE + 0.5, self.met)
         self.after = torch.where(mask, 0.0, self.after)
+        self.worst = torch.where(mask[:, None], 0.0, self.worst)
         m = mask[:, None]
         # parts already missing at the start do not count as cut off in this fight
         self.lost_parts = torch.where(m, (self.sim.cut >= 1).float().sum(-1), self.lost_parts)

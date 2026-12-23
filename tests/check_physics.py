@@ -228,6 +228,29 @@ f.x[:, [3, 5, NB + 3, NB + 5], 2], f.x[:, [k + r for r in (0, NB) for k in (0, 1
 check("only the floor under other parts than feet counts", stand == 0 and lying > 0.9 and f.on_floor().max() == 0,
       f"standing {stand:.0%}, collapsed {lying:.0%}, only severed arms down {f.on_floor().mean():.0%}")
 
+# a deep crouch on the feet is allowed; lying down is counted, and bouncing there does not stop the count
+c = Sim(64, dev, compile=False)
+c.practice = c.odd_start = 0.0
+c.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)
+bend = c.jdef.clone()
+bend[[5, 7], 1], bend[[6, 8], 1] = -1.6, 2.0
+x, q = c.fk(bend[None], torch.zeros(1, 3, device=dev), torch.tensor([[1., 0, 0, 0]], device=dev))
+feet = x[:, c.gbody[:8]] + qrot(q[:, c.gbody[:8]], c.gloc[:, :8])
+x = x - torch.tensor([0, 0, 1.], device=dev) * feet[..., 2].min()
+at = c.x[:, :1] * torch.tensor([1., 1., 0.], device=dev)
+c.x[:, :NB], c.q[:, :NB], c.v[:], c.down[:] = x + at, q, 0, 0
+c.tick(c.adef.expand(64, 2, ACT))
+hips, crouched = c.x[:, 0, 2].max().item(), c.down[:, 0].max().item()
+f.cut[:] = 0
+f.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)
+f.cut[:] = 0
+f.beaten[:] = True                                         # both limp, and too far apart to touch
+f.x[:, NB:] += (f.x[:, NB:NB + 1] - f.x[:, :1]) * torch.tensor([0.5, 0.5, 0.], device=dev)
+for i in range(390):
+    f.tick(f.adef.expand(64, 2, ACT))
+check("crouching is allowed, lying down is counted", hips < 0.7 and crouched == 0 and (f.down > 3.9).float().mean() > 0.9,
+      f"crouch with hips at {hips:.2f} m counts {crouched:.2f} s; limp for 6.5 s, {(f.down > 3.9).float().mean():.0%} counted over 3.9 s, middle {f.down.median():.1f} s, least {f.down.min():.1f} s")
+
 # 13. blades stop each other however fast they meet: loose forearms flung at a guarding robot's blade
 n = 512
 torch.manual_seed(7)

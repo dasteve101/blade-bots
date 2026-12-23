@@ -157,6 +157,16 @@ export class Fight {
     return g;
   }
 
+  // Is anything but the feet on the floor? Severed parts do not count.
+  onFloor(r) {
+    const ng = this.M.ground.length, gone = this.gone(r);
+    return this.ground.slice(r * ng + 8, (r + 1) * ng - this.M.loose.length).some((g) => {
+      if (gone[g.b % this.NB]) return false;
+      const p = add(this.x[g.b], qrot(this.q[g.b], g.p));
+      return p[2] - g.rad < 0.03 && p[2] > -0.25 && p[0] * p[0] + p[1] * p[1] < this.M.arena * this.M.arena;
+    });
+  }
+
   capWorld(i, r) {
     const c = this.caps[i], b = c.b + r * this.NB;
     return [add(this.x[b], qrot(this.q[b], c.p)), add(this.x[b], qrot(this.q[b], c.q))];
@@ -349,8 +359,7 @@ export class Fight {
     });
     this.heads.forEach((h) => h && this.moveHead(h));
     for (let r = 0; r < 2; r++) {
-      const o = r * this.NB, risen = this.head(r)[2] > 1.35 && this.x[o][2] > 0.75, low = this.x[o][2] < 0.5 || this.x[o + 1][2] < 0.75 || this.head(r)[2] < 0.9;
-      this.down[r] = low ? this.down[r] + T : risen ? 0 : this.down[r];
+      this.down[r] = this.onFloor(r) ? this.down[r] + T : Math.max(0, this.down[r] - M.rise * T);
     }
     return { dmg, stab: ev.stab.map((s, k) => (dmg[k] > 0 ? s : 0)), severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
   }

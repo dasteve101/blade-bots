@@ -48,7 +48,8 @@ KICK_COOLDOWN = 1.0 # seconds before the next kick counts
 PARTS = ["head", "trunk"] + BODY_NAMES[2:]
 TOUGH = [32., 72., 30., 22., 30., 22., 36., 26., 36., 26.]
 LIMP = 0.03         # motor strength left in a severed limb
-DOWN_SECONDS = 4.0  # a robot that stays on the floor this long loses
+DOWN_SECONDS = 4.0  # a robot with more than its feet on the floor this long loses
+RISE = 4.0          # the count runs back this many times faster once only its feet touch
 ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or lying down
 PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
 ODD_SHOW = 0.0      # the same chance in the browser
@@ -733,12 +734,9 @@ class Sim:
             dv = dv.scatter_add(1, b.expand(n, 4, 3), sign * push.view(n, 4, 3) / self.mass[b % NB])
         self.v = v + dv
 
-        head = self.head()
-        X = x.view(n, 2, NB, 3)
-        low = (X[:, :, 0, 2] < 0.5) | (X[:, :, 1, 2] < 0.75) | (head[..., 2] < 0.9)
-        # the count stops while a robot is rising and clears once it stands
-        risen = (head[..., 2] > 1.35) & (X[:, :, 0, 2] > 0.75)
-        self.down = torch.where(low, self.down + TICK, torch.where(risen, 0.0, self.down))
+        # Any stance on the feet is fine, however low. Running back rather than clearing at
+        # once means that bouncing on the floor does not stop the count.
+        self.down = torch.where(self.on_floor() > 0, self.down + TICK, (self.down - RISE * TICK).clamp_min(0))
         return dict(dmg=dmg, stab=bests.view(n, 2, 2) * (dmg > 0), cuts=self.cut - before, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp, kick=kick)
 
     # -- queries ---------------------------------------------------------
