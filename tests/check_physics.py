@@ -170,7 +170,7 @@ check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.2 and
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
 
 # 11. small training discs: starts fit on them, the edge is seen, and standing past it means falling
-from combat.env import FightEnv
+from combat.env import FightEnv, RING_WIN, WIN
 from combat import sim as S
 e = FightEnv(512, dev, compile=False)
 t = e.sim
@@ -192,7 +192,7 @@ for i in range(40):
 low = t.x[:, 0, 2]
 check("past the edge of a small disc is thin air", low[:256].max() < 0 and low[256:].min() > 0.5, f"hips {low[:256].max():.2f} m against {low[256:].min():.2f} m on the full disc")
 
-# 12. winning over the edge pays twice what winning by cutting does
+# 12. what winning pays, and that only feet belong on the floor
 def prize(how):
     torch.manual_seed(5)
     e = FightEnv(64, dev, compile=False)
@@ -207,8 +207,20 @@ def prize(how):
     r, _, info = e.step(torch.zeros(64, 2, 2 * ACT, device=dev))
     return r[:, 0].mean().item(), info["won"][:, 0].float().mean().item(), info["reason"].float().mean().item()
 edge, cut, none = prize("edge"), prize("cut"), prize("none")
-check("winning over the edge pays double", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and abs(edge[0] - cut[0] - 5) < 0.5 and abs(cut[0] - none[0] - 5) < 0.5,
+check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and abs(edge[0] - none[0] - RING_WIN) < 0.5 and abs(cut[0] - none[0] - WIN) < 0.5,
       f"edge {edge[0] - none[0]:.2f}, cutting {cut[0] - none[0]:.2f}")
+f = Sim(64, dev, compile=False)
+f.practice = f.odd_start = 0.0
+f.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)
+stand = f.on_floor().mean().item()
+f.beaten[:, 0] = True                                      # red goes limp and collapses; blue holds its stance a moment
+for i in range(90):
+    f.tick(f.adef.expand(64, 2, ACT))
+lying = f.on_floor()[:, 0].mean().item()
+f.cut[:, :, 3], f.cut[:, :, 5] = 1, 1
+f.x[:, [3, 5, NB + 3, NB + 5], 2], f.x[:, [k + r for r in (0, NB) for k in (0, 1, 2, 4, 6, 7, 8, 9)], 2] = 0.03, 2.0
+check("only the floor under other parts than feet counts", stand == 0 and lying > 0.9 and f.on_floor().max() == 0,
+      f"standing {stand:.0%}, collapsed {lying:.0%}, only severed arms down {f.on_floor().mean():.0%}")
 
 # 13. blades stop each other however fast they meet: loose forearms flung at a guarding robot's blade
 n = 512

@@ -6,8 +6,9 @@ ACT_DIM = ACT * CHUNK
 OBS_DIM = 277
 DT = TICK * CHUNK
 REASONS = ["none", "beheaded", "halved", "disarmed", "ringout", "knockdown", "timeout"]
-# reward for cutting each part all the way off, paid as the cut deepens
-VALUE = [6., 6., 2.5, 2., 2.5, 2., 4., 3.5, 4., 3.5]
+# Reward for cutting each part all the way off, paid as the cut deepens. The other robot
+# loses exactly as much. Small next to a win: the cuts in a whole fight come to about 2.
+VALUE = [1.5, 1.5, .625, .5, .625, .5, 1., .875, 1., .875]
 
 
 def to_frame(yaw_c, yaw_s, v):
@@ -18,7 +19,8 @@ def to_frame(yaw_c, yaw_s, v):
 
 AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the fight
 
-RING_WIN = 10.0                                             # for putting the other robot over the edge; winning by cutting pays 5
+WIN = 10.0                                                  # for winning by cutting
+RING_WIN = 24.0                                             # for putting the other robot over the edge: twice a win and the cuts it takes
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -30,7 +32,6 @@ class FightEnv:
         self.t = torch.zeros(n, device=device)
         self.poise = 0.0                                    # extra pay for being on your feet (first lesson)
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
-        self.prev_a = torch.zeros(n, 2, ACT, device=device)
         self.lost_parts = torch.zeros(n, 2, device=device)
         self.value = torch.tensor(VALUE, device=device)
         self._obs = torch.compile(self._observe, dynamic=False) if compile else self._observe
@@ -125,7 +126,6 @@ class FightEnv:
         after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
         gain, kick, kicks, stabs = 0, 0, 0, 0
-        prev, rate = self.prev_a, 0
         events = []
         was_down = s.down
         for k in range(CHUNK):
@@ -134,10 +134,7 @@ class FightEnv:
             kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
             kicks = kicks + (ev["kick"] > 0)
             stabs = stabs + ev["stab"].sum(-1)
-            rate = rate + (a[:, :, k] - prev).square().mean(-1)
-            prev = a[:, :, k]
             events.append(ev)
-        self.prev_a = prev
         self.t += 1
         maimed = s.gone()[..., 2:].amax(-1)
 
@@ -154,8 +151,7 @@ class FightEnv:
         close = (V[:, :, 0] * dirn).sum(-1)
         _, tip = s.blades()
         buried = (-tip[..., 2]).clamp(0, .3).sum(-1)
-        feet_v = V[:, :, [7, 9], :2].square().sum(-1).clamp_min(1e-8).sqrt()
-        slip = (feet_v * s.foot).clamp(0, 3).sum(-1)
+        floor = s.on_floor()
 
         winner = after[:, None] & ~s.beaten
         fell = winner & (X[:, :, 0, 2] < -0.6)               # over the edge; a stumble can be saved
@@ -174,29 +170,25 @@ class FightEnv:
         s.sealed = after | goes_on
         s.beaten = s.beaten | (lost & goes_on[:, None])
 
-        # Standing around must not pay: reward closing in, and stepping while doing so.
-        far = (dist > STRIKE).float()
-        # and get there fast: on arrival, a one-off bonus for each robot's own average speed
+        # how fast each robot got to striking distance (for the log only)
         self.ground = self.ground + close * DT * ~self.met[:, None]
         arrive = (dist[:, 0] < STRIKE) & ~self.met & fresh
         self.met = self.met | arrive
         pace = self.ground / (self.t * DT).clamp_min(0.2)[:, None]
-        ready = (tall > 0.7).float()                        # first get up, then go
-        one_foot = (s.foot.sum(-1) == 1).float() * (close > 0.2)
-        reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.08 * (1 - tall)
-                  + far * ready * (0.10 * close.clamp(-1, 4) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
-                  + 0.25 * pace.clamp(0, 4) * arrive[:, None] * (tall > 0.7)
+        ready = (tall > 0.7).float()
+        reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise
+                  - 0.02 * floor                              # only feet belong on the floor
                   + 0.04 * kick                               # a small nudge to use the legs: 0.2 at most
                   + 0.3 * stabs                               # and to try the point of the blade
-                  + gain - 0.7 * gain.flip(1)
-                  - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
+                  + gain - gain.flip(1)
+                  - 0.05 * buried * ready
                   - 4.0 * lost.float()
-                  # cutting to win pays 5, over the edge twice that, a count on the floor less
-                  + won.float() * torch.where(reason[:, None] <= 3, 5.0, torch.where(reason[:, None] == 4, RING_WIN, 2.5 + 2.5 * maimed.flip(1)))
+                  # a win because the other stayed on the floor pays less, unless it was maimed
+                  + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING_WIN, WIN / 2 * (1 + maimed.flip(1))))
                   - 5.0 * timeout.float()[:, None])
         # after the win: stand upright and calm
-        calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.08 * (1 - tall) - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
-                - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready - 4.0 * fell.float())
+        calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.02 * floor - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
+                - 0.05 * buried * ready - 4.0 * fell.float())
         reward = torch.where(after[:, None], calm * winner, reward)
         info = dict(won=won, reason=reason, decided=decided, over=over,
                     stood=after_end & (winner & (s.down == 0)).any(-1), fell=after_end & ~(winner & (s.down == 0)).any(-1),
@@ -215,6 +207,5 @@ class FightEnv:
         self.after = torch.where(mask, 0.0, self.after)
         self.tall = torch.where(mask[:, None], self.height(), self.tall)
         m = mask[:, None]
-        self.prev_a = torch.where(m[..., None], 0.0, self.prev_a)
         # parts already missing at the start do not count as cut off in this fight
         self.lost_parts = torch.where(m, (self.sim.cut >= 1).float().sum(-1), self.lost_parts)

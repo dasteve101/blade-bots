@@ -331,6 +331,8 @@ class Sim:
         self.kicker = torch.tensor([b in (7, 9) for b in cb], device=device)
         self.kickable = ~self.kicker & (torch.arange(NC, device=device) > 1)
         self.loose = L(_LOOSE)
+        # floor points that are neither feet nor loose ends: hips, trunk, head, elbows, hands, knees
+        self.off_feet = torch.arange(N_FOOT_PTS, self.ng - len(_LOOSE), device=device)
         self.tough = T(TOUGH)
         self.tip_loc = self.cb[:, :2]
         self.hand_loc = self.ca[:, :2]
@@ -747,6 +749,15 @@ class Sim:
     def head(self):
         X, Q, _, _ = self.robots()
         return X[:, :, 1] + qrot(Q[:, :, 1], self.head_loc.expand(self.n, 2, 3))
+
+    def on_floor(self):
+        """(n,2): 1 for a robot touching the floor with anything but its feet. Severed parts do not count."""
+        X, Q, _, _ = self.robots()
+        k = self.off_feet
+        b = self.gbody[k]
+        p = X[:, :, b] + qrot(Q[:, :, b], self.gloc[0, k].expand(self.n, 2, len(k), 3))
+        on = (p[..., 2] - self.grad[0, k, 0] < 0.03) & (p[..., 2] > -0.25) & (p[..., :2].square().sum(-1) < self.arena[:, None, None] ** 2)
+        return (on & (self.gone()[..., b] == 0)).any(-1).float()
 
     def blades(self):
         """Hand and tip positions, (n, 2, 2, 3) each."""

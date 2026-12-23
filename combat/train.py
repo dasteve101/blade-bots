@@ -28,6 +28,30 @@ def save(path, brains, opt, meta):
     tmp.replace(path)
 
 
+RECENT = 10          # newest snapshots kept to spar against, on top of the milestones
+
+
+def milestone(it):
+    """Generations worth keeping for good: every 100 up to 1000, every 1000 up to 10000, then every 5000."""
+    return it % (100 if it <= 1000 else 1000 if it <= 10000 else 5000) == 0
+
+
+def number(path):
+    return int(path.stem.split("_")[1])
+
+
+def tidy(out):
+    """Keep the milestones in the run and the newest snapshots in sparring/; return all, oldest first."""
+    spar = out / "sparring"
+    spar.mkdir(exist_ok=True)
+    for f in out.glob("ckpt_*.pt"):
+        if not milestone(number(f)):
+            f.replace(spar / f.name)
+    for f in sorted(spar.glob("ckpt_*.pt"))[:-RECENT]:
+        f.unlink()
+    return sorted([*out.glob("ckpt_*.pt"), *spar.glob("ckpt_*.pt")], key=number)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="main")
@@ -111,7 +135,7 @@ def main():
         o = env.obs().transpose(0, 1)
         brains.update_norm(o if P == 2 else o.flatten(0, 1).unsqueeze(0))
         save(out / "ckpt_000000.pt", brains, None, dict(iter=0, steps=0, lr=lr, lesson=1, reach=env.sim.reach, rivals=P == 2))
-    pool = sorted(out.glob("ckpt_*.pt"))
+    pool = tidy(out)
     frozen = None
     start = N - G * ng
     rows = torch.arange(start, N, device=dev).view(G, ng)
@@ -121,7 +145,9 @@ def main():
     def draw_opponents():
         picks = []
         for g in range(G):
-            f = random.choice(pool[-4:] if random.random() < 0.5 else pool)
+            # half recent ones; the rest spread evenly over all of history, though few old ones are kept
+            when = random.uniform(0, number(pool[-1]))
+            f = random.choice(pool[-4:]) if random.random() < 0.5 else min(pool, key=lambda p: abs(number(p) - when))
             picks.append((torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2))
         return stack_fighters(picks, dev)
 
@@ -277,10 +303,10 @@ def main():
                 trend += 0.2 * (rec["finish"] - trend)
                 env.sim.reach = min(1.0, max(0.05, env.sim.reach + 0.015 * ((trend > 0.4) - (trend < 0.2))))
             meta = dict(iter=it, steps=steps, lr=lr, lesson=lesson, reach=env.sim.reach, rivals=P == 2, seconds=rec["seconds"])
-            if it % a.save_every == 0 or it == 1:
+            if it % a.save_every == 0:
                 f = out / f"ckpt_{it:06d}.pt"
                 save(f, brains, None, meta)
-                pool.append(f)
+                pool = tidy(out)
                 save(latest, brains, opt, meta)
             if a.minutes and time.time() - t_start > a.minutes * 60:
                 break
