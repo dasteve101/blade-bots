@@ -30,7 +30,7 @@ GRAV = 9.81
 MU_GROUND = 1.0
 MU_BODY = 0.3
 GRIPS = 2           # times per substep the floor grips again after the joints have moved
-KPAIRS = 8          # robot-vs-robot contacts tracked per env, besides the four pairs of blades
+KPAIRS = 12          # robot-vs-robot contacts tracked per env, besides the four pairs of blades
 SMOOTH = 0.35        # joint targets ease toward the command, so jitter is no weapon
 HIT_SPEED = 3.5     # m/s below which a blade does nothing
 # A stab lands within STAB_TIP of the point, moving mostly along the blade. It cuts
@@ -42,6 +42,10 @@ STAB_LIMB, STAB_CORE = (2., 12., 5.), (9., 36., 20 / 9)
 # Weight behind a blow: how fast the attacker's chest, turning and moving, carries the blade along its path.
 # A flick of the arm cuts WEIGHT[0] times as deep; each m/s from the body adds WEIGHT[1], up to WEIGHT[2] times.
 WEIGHT = (.7, 1 / 3, 2.)
+# A slash cuts by its momentum. The forearm and blade swing about the elbow, so the mass behind a point of the blade
+# falls with the square of its distance from there: fast as the tip is, the same swing cuts deeper nearer the hand.
+# At LEVER m from the elbow a m/s counts as one; SLASH_MOST is the most a slash counts before the body's weight.
+LEVER, SLASH_MOST = 0.6, 16.
 HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
 KICK_SPEED = 1.5    # m/s at which a shin or foot must drive into the other robot to count as a kick
 KICK_COOLDOWN = 1.0 # seconds before the next kick counts
@@ -366,6 +370,8 @@ class Sim:
         # Which side of each other every red and blue blade are on (sign, 0 = not known yet).
         # A fast blade can jump clean over another between two steps; this tells that it did.
         self.side = z(4)
+        self.elbow = T([[0, s * .24 - COM[b][1], 1.16 - COM[b][2]] if i < 2 else [0, 0, 0] for i, (b, s) in enumerate([(3, 1), (5, -1)] + [(0, 0)] * (NC - 2))])
+        self.elbow[:2, 0] -= com[3, 0]
         self.blade_a, self.blade_b = L([0, 0, 1, 1]), L([0, 1, 0, 1])
         self.small, self.arena = 0.0, torch.full((n,), ARENA_R, device=device)
         self.foot = z(2, 2)
@@ -535,13 +541,6 @@ class Sim:
         blades = (self.blade_a * NC + self.blade_b).expand(n, 4)
         return torch.cat((blades, dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices), 1)
 
-    def _blade_pairs(self, x, q):
-        """Hands and tips of the red and blue blade in each of the four pairs."""
-        a, b = self.cbody[self.blade_a], self.cbody[self.blade_b] + NB
-        xa, xb, qa, qb = x[:, a], x[:, b], q[:, a], q[:, b]
-        return (xa + qrot(qa, self.ca[0][self.blade_a].expand_as(xa)), xa + qrot(qa, self.cb[0][self.blade_a].expand_as(xa)),
-                xb + qrot(qb, self.ca[0][self.blade_b].expand_as(xb)), xb + qrot(qb, self.cb[0][self.blade_b].expand_as(xb)))
-
     def _substep(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side):
         """att, motor (n,18,1): joint attached, motor strength. gon, pon: usable contacts."""
         n = x.shape[0]
@@ -562,31 +561,31 @@ class Sim:
         ba, bb = self.cbody[ia], self.cbody[ib] + NB
         loc = lambda t, i: t[0][i]
         Xa, Xb, Qa, Qb = take(x, ba), take(x, bb), take(q, ba), take(q, bb)
-        pa, pb = seg_seg(Xa + qrot(Qa, loc(self.ca, ia)), Xa + qrot(Qa, loc(self.cb, ia)),
-                         Xb + qrot(Qb, loc(self.ca, ib)), Xb + qrot(Qb, loc(self.cb, ib)))
+        ends = lambda X, Q, i: (X + qrot(Q, loc(self.ca, i)), X + qrot(Q, loc(self.cb, i)))
+        A0, A1, B0, B1 = *ends(Xa, Qa, ia), *ends(Xb, Qb, ib)
+        pa, pb = seg_seg(A0, A1, B0, B1)
         d = pa - pb
         dist = d.square().sum(-1, keepdim=True).clamp_min(1e-10).sqrt()
         nrm = d / dist
-        depth = (self.crad[ia] + self.crad[ib]).unsqueeze(-1) - dist
-        # Blades that jumped through each other in this step, or are still on the wrong
-        # side: put the contact where they met, facing back the way they came.
-        A0, A1, B0, B1 = self._blade_pairs(x, q)
-        g0, s0, t0, c0 = crossing(*self._blade_pairs(x0, q0))
+        thick = (self.crad[ia] + self.crad[ib]).unsqueeze(-1)
+        depth = thick - dist
+        # Pairs that jumped through each other in this step, and blades still on the wrong side of
+        # each other: put the contact where they met, facing back the way they came.
+        g0, s0, t0, c0 = crossing(*ends(take(x0, ba), take(q0, ba), ia), *ends(take(x0, bb), take(q0, bb), ib))
         g1, s1, t1, c1 = crossing(A0, A1, B0, B1)
-        side = torch.where(side == 0, g0.sign(), side)
+        side = torch.cat((torch.where(side == 0, g0[:, :4].sign(), side), g0[:, 4:].sign()), 1)
         was = side * g0
         side = side * torch.where(dot(c0, c1).squeeze(-1) < 0, -1.0, 1.0)     # the normal flips as they turn past parallel
         now = side * g1
         part = torch.where(was > 0, was / (was - now).clamp_min(1e-9), 1.0).clamp(0, 1)
         sa, sb = s0 + (s1 - s0) * part, t0 + (t1 - t0) * part
-        through = (now < 0) & (sa > 0) & (sa < 1) & (sb > 0) & (sb < 1) & pon[:, :4]
+        through = (now < 0) & (sa > 0) & (sa < 1) & (sb > 0) & (sb < 1) & pon
         t_ = through.unsqueeze(-1)
         ma_, mb_ = A0 + sa.clamp(0, 1).unsqueeze(-1) * (A1 - A0), B0 + sb.clamp(0, 1).unsqueeze(-1) * (B1 - B0)
         mn = -side.unsqueeze(-1) * c1
-        first = lambda new, old: torch.cat((torch.where(t_, new, old[:, :4]), old[:, 4:]), 1)
-        depth = first(2 * self.crad[0] - dot(ma_ - mb_, mn), depth)
-        pa, pb, nrm = first(ma_, pa), first(mb_, pb), first(mn, nrm)
-        side = torch.where(through, side, g1.sign())
+        depth = torch.where(t_, thick - dot(ma_ - mb_, mn), depth)
+        pa, pb, nrm = torch.where(t_, ma_, pa), torch.where(t_, mb_, pb), torch.where(t_, mn, nrm)
+        side = torch.where(through, side, g1.sign())[:, :4]                   # only blades can stay crossed for long
         hit = (depth > 0) & pon.unsqueeze(-1)
         ra, rb = pa - Xa, pb - Xb
         va = take(v, ba) + cross(take(w, ba), ra)
@@ -598,9 +597,8 @@ class Sim:
         def resp(dirn):
             ca_, cb_ = cross(ra, dirn), cross(rb, dirn)
             return ma + mb + dot(ca_, sym_mul(Sa, ca_)) + dot(cb_, sym_mul(Sb, cb_))
-        # overlap is undone gently, but a blade is also stopped dead by another blade
-        closing = (-dot(rel, nrm)[:, :4] * H).clamp_min(0)
-        most = 6 * H + torch.cat((closing, torch.zeros_like(depth[:, 4:])), 1)
+        # what comes in is stopped dead, and overlap left over is undone at up to 6 m/s
+        most = 6 * H + (-dot(rel, nrm) * H).clamp_min(0)
         lam = torch.where(hit, torch.minimum(depth, most), 0.0) / resp(nrm)
         slip = rel - dot(rel, nrm) * nrm
         sl = slip.square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
@@ -609,7 +607,7 @@ class Sim:
         P = lam * nrm - lt * tdir
         cnt = torch.zeros_like(x[..., :1]).scatter_add(1, ba.unsqueeze(-1), hit.float()) \
             .scatter_add(1, bb.unsqueeze(-1), hit.float()).clamp_min(1)
-        P = P / torch.maximum(take(cnt, ba), take(cnt, bb))
+        P = P / torch.where(t_, 1.0, torch.maximum(take(cnt, ba), take(cnt, bb)))      # a jump is undone in full
         e3 = lambda i: i.unsqueeze(-1).expand(-1, -1, 3)
         x = x.scatter_add(1, e3(ba), ma * P).scatter_add(1, e3(bb), -mb * P)
         dth = torch.zeros_like(x).scatter_add(1, e3(ba), sym_mul(Sa, cross(ra, P))) \
@@ -625,7 +623,9 @@ class Sim:
         body = take(v, chest) + cross(take(w, chest), torch.where(a_blade.unsqueeze(-1), pa, pb) - take(x0, chest))
         path = torch.where(a_blade.unsqueeze(-1), rel, -rel) / speed.unsqueeze(-1)
         weight = (WEIGHT[0] + WEIGHT[1] * dot(body, path).squeeze(-1).clamp_min(0)).clamp(max=WEIGHT[2])
-        slash = (speed - HIT_SPEED).clamp(0, 12) * weight
+        elbow = torch.where(a_blade.unsqueeze(-1), pa - Xa - qrot(Qa, self.elbow[ia]), pb - Xb - qrot(Qb, self.elbow[ib]))
+        lever = LEVER ** 2 / elbow.square().sum(-1).clamp_min(0.09)
+        slash = ((speed - HIT_SPEED).clamp_min(0) * lever).clamp(max=SLASH_MOST) * weight
         da, db = qrot(Qa, loc(self.cdir, ia)), qrot(Qb, loc(self.cdir, ib))
         along = torch.where(a_blade, dot(rel, da).squeeze(-1), -dot(rel, db).squeeze(-1))
         off = torch.where(a_blade.unsqueeze(-1), pa - Xa - qrot(Qa, loc(self.cb, ia)), pb - Xb - qrot(Qb, loc(self.cb, ib)))
@@ -816,13 +816,17 @@ class Sim:
         return X[:, :, 1] + qrot(Q[:, :, 1], self.head_loc.expand(self.n, 2, 3))
 
     def on_floor(self):
-        """(n,2): 1 for a robot touching the floor with anything but its feet. Severed parts do not count."""
+        """(n,2): 1 for a robot touching the floor with anything but its feet."""
+        return (self.touching() > 0).float()
+
+    def touching(self):
+        """(n,2): how many of hips, chest, head, elbows, hands and knees are on the floor. Severed parts do not count."""
         X, Q, _, _ = self.robots()
         k = self.off_feet
         b = self.gbody[k]
         p = X[:, :, b] + qrot(Q[:, :, b], self.gloc[0, k].expand(self.n, 2, len(k), 3))
         on = (p[..., 2] - self.grad[0, k, 0] < 0.03) & (p[..., 2] > -0.25) & (p[..., :2].square().sum(-1) < self.arena[:, None, None] ** 2)
-        return (on & (self.gone()[..., b] == 0)).any(-1).float()
+        return (on & (self.gone()[..., b] == 0)).float().sum(-1)
 
     def blades(self):
         """Hand and tip positions, (n, 2, 2, 3) each."""

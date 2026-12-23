@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { buildWorld, buildRobot, Sparks, Trails, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
-import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS } from "./sim.js";
+import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS, TAPS } from "./sim.js";
 import { makeBrains } from "./brain.js";
 import { croucher } from "./scripted.js";
 
@@ -185,7 +185,12 @@ function severed(f, was) {
 function effects(f, was) {
   severed(f, was);
   for (let h = 0; h < 4; h++) {
-    const o = HITS + h * 4, d = f[o] * 60;                  // share of a part cut through, as a strength
+    const o = HITS + h * 4, d = f[o] * 60, tap = f[TAPS + h];      // share of a part cut through, as a strength
+    if (tap > 0) {                                         // it landed, but too soon after that blade's last cut
+      hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
+      sparks.burst(hitAt.x, hitAt.y, hitAt.z, 4 + Math.min(8, tap), [0.9, 0.85, 0.75], 1.6);
+      clang(hitAt, 0.05 + Math.min(12, tap) * 0.008, false);
+    }
     if (d <= 0) continue;
     if (f[STABS + h] && !(callout && head < callout.until)) callout = { text: `${h < 2 ? "RED" : "BLUE"} STABS`, color: h < 2 ? "#ff5038" : "#7098ff", until: head + 40 };
     hitAt.set(f[o + 1], f[o + 2], f[o + 3]);

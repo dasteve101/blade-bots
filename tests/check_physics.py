@@ -2,6 +2,7 @@
 import sys
 import math
 import torch
+from combat import env as E
 from combat.sim import Sim, crossing, qrot, ACT, ARENA_R, GRAV, H, MASS, NB, TICK
 
 dev = "cpu" if "cpu" in sys.argv else "cuda:0"
@@ -136,6 +137,7 @@ t.beaten[:] = True                                              # limp, so both 
 most = torch.zeros(64, 2, device=dev)
 for i in range(480):
     if i == 330:
+        down = t.touching()
         lay, stir = t.still.clone(), (t.v * t.v).sum(-1).sqrt().amax(-1).quantile(0.9).item()
         t.beaten[:, 0] = False                                  # then red wakes up and thrashes about, on the floor or trying to rise
     if i >= 330 and (i - 330) % 12 == 0:
@@ -145,6 +147,10 @@ for i in range(480):
         most = torch.maximum(most, t.still)
 check("lying still is counted, wriggling starts the count again", lay.median() > 1 and most[:, 0].median() < 1 and most[:, 1].median() > 2,
       f"limp for 5.5 s: {lay.median():.1f} s; then thrashing {most[:, 0].median():.1f} s at most, still limp {most[:, 1].median():.1f} s")
+t.reset(all_, noise=0.0)
+flat = down.quantile(0.9).item()
+check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 6 and (E.FLOOR[0] + E.FLOOR[1] * flat) / (1 - 0.99) < E.LOSS,
+      f"standing 0 parts touch, lying limp {down.median():.0f}, nine in ten at most {flat:.0f}: {(E.FLOOR[0] + E.FLOOR[1] * flat) / (1 - 0.99):.1f} in the long run against {E.LOSS:.0f}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all
@@ -187,6 +193,25 @@ def blow(body, sideways):
 flick, lunge, wide, turn = blow(0., False), blow(3., False), blow(0., True), blow(3., True)
 check("a blow cuts deeper with the body behind it", lunge > 1.5 * flick > 0 and turn > 1.5 * wide > 0,
       f"stab {flick:.3f} by the arm alone, {lunge:.3f} with a lunge; slash {wide:.3f} and {turn:.3f}")
+
+# the same swing of the arm cuts deeper near the hand than with the tip, though the tip is faster
+def swing(where, rate=15.0):
+    s.reset(all_, noise=0.0)
+    s.cut[:, 1, 2:6] = 1                                    # no arms in the way
+    hand, tip = (t[:, 0, 0] for t in s.blades())
+    at = hand + where * (tip - hand)
+    elbow = s.x[:, 3] + qrot(s.q[:, 3], s.elbow[0].expand(64, 3))
+    side = torch.linalg.cross(tip - hand, torch.tensor([0., 0., 1.], device=dev).expand_as(tip))
+    side = side / side.norm(dim=-1, keepdim=True)
+    r = (at - elbow).norm(dim=-1, keepdim=True)
+    turn = rate * torch.linalg.cross((at - elbow) / r, side)
+    s.w[:, 3], s.v[:, 3] = turn, torch.linalg.cross(turn, s.x[:, 3] - elbow)
+    to = at + side * 0.21 - s.x[:, NB + 1]
+    s.x[:, NB:] += (to * torch.tensor([1., 1., 0.], device=dev))[:, None]
+    return max(s.tick(s.adef.expand(64, 2, ACT))["dmg"][:, 0, 0].mean().item() for _ in range(2)), r.mean().item()
+(near, r1), (far, r2) = swing(0.3), swing(0.95)
+check("the same swing cuts deeper near the hand than with the tip", near > 1.15 * far > 0,
+      f"trunk cut {near:.3f} at {r1:.2f} m from the elbow, {far:.3f} at {r2:.2f} m")
 
 # 10. a stab shoves the victim back, and the push is equal and opposite
 def shove(strength):
@@ -317,7 +342,7 @@ sub = s._sub
 s._sub = lambda x, q, v, w, ar, qt, att, mot, gon, pairs, pon, *k: sub(x, q, v, w, ar, qt, att * free, mot, gon, pairs, pon & (torch.arange(pon.shape[1], device=dev) == 0), *k)
 met, wrong = torch.zeros(n, dtype=torch.bool, device=dev), torch.zeros(n, dtype=torch.bool, device=dev)
 for i in range(7):
-    a0, a1, b0, b1 = (k[:, 0] for k in s._blade_pairs(s.x, s.q))
+    a0, a1, b0, b1 = (p[:, r, 0] for r in (0, 1) for p in s.blades())
     g, u, k, c = crossing(a0, a1, b0, b1)
     if i == 0:
         first, axis = g.sign(), c

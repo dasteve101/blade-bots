@@ -24,6 +24,9 @@ WIN = 10.0                                                  # for winning by cut
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
 EVEN, SLOW, FADE = 15.0, 5.0, 20.0                          # s: a win pays extra before EVEN and less after, SLOW less at the time limit
+# Each decision (30 a second) with more than the feet on the floor costs FLOOR[0], and FLOOR[1] more for every part that
+# touches, so that each one lifted pays at once. Lying there for good still costs less than losing.
+FLOOR = (.01, .004)
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -162,7 +165,8 @@ class FightEnv:
         dist = to.square().sum(-1).clamp_min(1e-6).sqrt()
         dirn = to / dist[..., None]
         close = (V[:, :, 0] * dirn).sum(-1)
-        floor = s.on_floor()
+        touching = s.touching()
+        floor = (touching > 0).float()
 
         winner = after[:, None] & ~s.beaten
         fell = winner & (X[:, :, 0, 2] < -0.6)               # over the edge; a stumble can be saved
@@ -188,7 +192,7 @@ class FightEnv:
         pace = self.ground / (self.t * DT).clamp_min(0.2)[:, None]
         # no pay for how it stands or where it looks, so that it can try any position
         reward = (self.poise * tall * up.clamp(0, 1)          # first lesson only
-                  - 0.02 * floor                              # only feet belong on the floor
+                  - FLOOR[0] * floor - FLOOR[1] * touching    # only feet belong on the floor
                   + 0.04 * kick                               # a small nudge to use the legs: 0.2 at most
                   + 0.3 * stabs                               # and to try the point of the blade
                   + gain - gain.flip(1)
