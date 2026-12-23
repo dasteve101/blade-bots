@@ -46,26 +46,25 @@ function wakeAudio() {
   noise = ac.createBuffer(1, ac.sampleRate * 0.3, ac.sampleRate);
   const d = noise.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
-  for (const k of ["fight", "red", "blue", "draw", "legs", ...Object.keys(HOW)])
+  for (const k of ["fight", "red", "blue", "draw"])
     fetch(`voice/${k}.mp3`).then((r) => r.arrayBuffer()).then((b) => ac.decodeAudioData(b)).then((b) => (lines[k] = b)).catch(() => {});
 }
-// ---- the announcer: recorded lines, one after another -----------------------------
-const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
+// ---- the announcer: recorded lines -------------------------------------------------
 const lines = {};
-let speaking = [];
+let speaking = null;
 function hush() {
-  for (const { src, vol } of speaking) { vol.gain.setTargetAtTime(0, ac.currentTime, 0.04); src.stop(ac.currentTime + 0.3); }
-  speaking = [];
+  if (!speaking) return;
+  speaking.vol.gain.setTargetAtTime(0, ac.currentTime, 0.04);
+  speaking.src.stop(ac.currentTime + 0.3);
+  speaking = null;
 }
-function announce(...what) {
-  if (!ac || !sound || !what.every((k) => lines[k])) return false;
+function announce(line) {
+  if (!ac || !sound || !lines[line]) return false;
   hush();
-  speaking = what.map((k, i) => {
-    const src = ac.createBufferSource(), vol = ac.createGain();
-    src.buffer = lines[k]; vol.gain.value = 0.9;
-    src.connect(vol).connect(ac.destination); src.start(ac.currentTime + i * 1.25);
-    return { src, vol };
-  });
+  const src = ac.createBufferSource(), vol = ac.createGain();
+  src.buffer = lines[line]; vol.gain.value = 0.9;
+  src.connect(vol).connect(ac.destination); src.start(ac.currentTime);
+  speaking = { src, vol };
   return true;
 }
 function clang(pos, power, metal) {
@@ -370,6 +369,7 @@ function pace(dt) {
 }
 
 // ---- main loop ------------------------------------------------------------------------------
+const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
 let then = performance.now(), endWait = 0, counted = null, opened = null;
 function loop(now) {
   requestAnimationFrame(loop);
@@ -391,7 +391,7 @@ function loop(now) {
   if (ended && counted !== result) {
     counted = result;
     if (result.winner) score[result.winner]++;
-    announce(result.winner ?? "draw", result.reason === "knockdown" && result.legs ? "legs" : result.reason);
+    announce(result.winner ?? "draw");
   }
   if (frames.length && head < 50 && !ended && opened !== frames && announce("fight")) opened = frames;
   sparks.step(sdt);
