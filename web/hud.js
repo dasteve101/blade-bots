@@ -70,7 +70,7 @@ export class Hud {
       s.blue.forEach((l, i) => this.text(l, W - 43 - this.width(l), y + 11 + i * 14, i ? "#d8c8b0" : "#90b0ff"));
       const t = s.time.toFixed(0);
       this.text(t, (W - this.width(t, 2)) / 2, y + 9, "#e8a030", 2);
-      const tag = s.paused ? "PAUSED" : s.speed < 1 ? "SLOW" : "";
+      const tag = s.paused ? "PAUSED" : s.speed < 0.2 ? "SLOWER" : s.speed < 1 ? "SLOW" : "";
       if (tag) this.text(tag, (W - this.width(tag)) / 2, y + 30, "#d8c8b0");
     }
     if (s.big) {
