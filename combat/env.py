@@ -216,9 +216,11 @@ class FightEnv:
         hand, tip = s.blades()
         line = (tip - hand) / length(tip - hand)[..., None]
         speed = ((V[:, :, fore] + cross(W[:, :, fore], tip - X[:, :, fore])) * line).sum(-1)     # point first
-        aim = X.flip(1)[:, :, 1:2] - tip
-        good = (length(aim) < 0.7) & ((aim * line).sum(-1) > 0.8 * length(aim))
-        return 5.0 * stabs + 0.2 * ((speed - 1).clamp(0, 5) * good * (1 - s.gone()[..., fore])).sum(-1)
+        aim = X.flip(1)[:, :, None, [0, 1]] - tip[:, :, :, None]                    # from each tip to its hips and chest
+        gap = length(aim)
+        true = ((aim * line[:, :, :, None]).sum(-1) / gap.clamp_min(0.05) - 0.3).clamp(0, 0.6) / 0.6      # pointing at it
+        good = (true * ((1.4 - gap) / 0.9).clamp(0, 1)).amax(-1)                    # both count more the closer to right
+        return 5.0 * stabs + 0.3 * ((speed - 0.5).clamp(0, 5) * good * (1 - s.gone()[..., fore])).sum(-1)
 
     def reset(self, mask):
         self.sim.reset(mask, self.noise)
