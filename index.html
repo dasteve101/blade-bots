@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Blade Bots</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; image-rendering: pixelated; image-rendering: crisp-edges; }
+  #hud { pointer-events: none; }
+  #menu { position: fixed; top: 24px; left: 24px; width: 330px; padding: 16px 18px; color: #d8c8b0;
+          background: #1a1410f2; border: 3px solid; border-color: #6b5a48 #2c231b #2c231b #6b5a48;
+          font: 13px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; }
+  #menu[hidden] { display: none; }
+  #menu h1 { margin: 0 0 10px; font-size: 16px; letter-spacing: 1px; color: #e8a030; }
+  #menu label { display: grid; grid-template-columns: 60px 1fr; align-items: center; margin: 6px 0; }
+  #menu .check { grid-template-columns: 24px 1fr; }
+  #menu select, #menu button { font: inherit; color: #f0e4d0; background: #33291f; border: 2px solid #6b5a48; padding: 4px 6px; }
+  #menu button { width: 100%; margin-top: 8px; cursor: pointer; }
+  #menu button:hover { background: #55402c; }
+  #menu :focus-visible { outline: 2px solid #e8a030; }
+  .red { color: #ff6a55; } .blue { color: #7aa0ff; }
+  #chart { width: 100%; height: 110px; margin-top: 12px; background: #0c0907; display: block; position: static; image-rendering: auto; }
+  #stats, #backend, #keys { margin: 8px 0 0; }
+  #keys { color: #a89880; display: grid; grid-template-columns: 110px 1fr; }
+</style>
+<script type="importmap">{"imports": {"three": "./vendor/three.module.js"}}</script>
+</head>
+<body>
+<canvas id="view"></canvas>
+<canvas id="hud"></canvas>
+<div id="menu" hidden>
+  <h1>PICK YOUR FIGHTERS</h1>
+  <label>Run <select id="run"></select></label>
+  <label><span class="red">Red</span> <select id="red"></select></label>
+  <label><span class="blue">Blue</span> <select id="blue"></select></label>
+  <label class="check"><input type="checkbox" id="gpu" checked> Run brains on WebGPU</label>
+  <button id="go">Start this fight</button>
+  <canvas id="chart" width="588" height="220"></canvas>
+  <div id="stats"></div>
+  <div id="backend"></div>
+  <div id="keys">
+    <span>Mouse, WASD</span><span>fly around</span>
+    <span>Space / C</span><span>up / down</span>
+    <span>Shift</span><span>fly faster</span>
+    <span>N</span><span>new fight</span>
+    <span>P / F</span><span>pause / slow motion</span>
+    <span>O</span><span>auto camera</span>
+    <span>V / H / K</span><span>pixel size / HUD / sound</span>
+    <span>M</span><span>close this menu</span>
+  </div>
+</div>
+<script type="module" src="./main.js"></script>
+</body>
+</html>

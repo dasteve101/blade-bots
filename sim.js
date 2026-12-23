@@ -1,0 +1,329 @@
+// Browser port of combat/sim.py and the rules/observations in combat/env.py for a
+// single fight. The robot itself (masses, joints, contacts) comes from model.json,
+// which Python writes, so only the solver is duplicated. tests/check_port.mjs
+// compares this file with the Python version tick by tick.
+//
+// Vectors are plain [x,y,z] arrays and quaternions are [w,x,y,z].
+
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const add = (a, b) => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, k) => [a[0] * k, a[1] * k, a[2] * k];
+const mad = (a, b, k) => [a[0] + b[0] * k, a[1] + b[1] * k, a[2] + b[2] * k];
+const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
+const qmul = (a, b) => [
+  a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+  a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+  a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+  a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0]];
+const qconj = (q) => [q[0], -q[1], -q[2], -q[3]];
+function qrot(q, v) {
+  const u = [q[1], q[2], q[3]], t = mul(cross(u, v), 2), c = cross(u, t);
+  return [v[0] + q[0] * t[0] + c[0], v[1] + q[0] * t[1] + c[1], v[2] + q[0] * t[2] + c[2]];
+}
+function qnorm(q) {
+  const l = 1 / Math.sqrt(Math.max(1e-12, q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]));
+  return [q[0] * l, q[1] * l, q[2] * l, q[3] * l];
+}
+const qvec2 = (q) => { const s = q[0] < 0 ? -2 : 2; return [q[1] * s, q[2] * s, q[3] * s]; };
+function rotvec(q) {
+  const s = q[0] < 0 ? -1 : 1, v = [q[1] * s, q[2] * s, q[3] * s];
+  const n = Math.sqrt(Math.max(1e-12, dot(v, v)));
+  return mul(v, (2 * Math.atan2(n, q[0] * s)) / n);
+}
+function qexp(r) {
+  const a = Math.sqrt(Math.max(1e-12, dot(r, r))), k = Math.sin(a / 2) / a;
+  return [Math.cos(a / 2), r[0] * k, r[1] * k, r[2] * k];
+}
+function qapply(q, d) {
+  const p = qmul([0, d[0], d[1], d[2]], q);
+  return qnorm([q[0] + p[0] / 2, q[1] + p[1] / 2, q[2] + p[2] / 2, q[3] + p[3] / 2]);
+}
+function qmat([w, x, y, z]) {
+  return [1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
+    2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
+    2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)];
+}
+// symmetric matrices: [xx, xy, xz, yy, yz, zz]
+const symMul = (S, v) => [S[0] * v[0] + S[1] * v[1] + S[2] * v[2], S[1] * v[0] + S[3] * v[1] + S[4] * v[2], S[2] * v[0] + S[4] * v[1] + S[5] * v[2]];
+const symAdd = (A, B) => A.map((v, i) => v + B[i]);
+function symFrom(R, d) {
+  const e = (i, j) => R[i * 3] * d[0] * R[j * 3] + R[i * 3 + 1] * d[1] * R[j * 3 + 1] + R[i * 3 + 2] * d[2] * R[j * 3 + 2];
+  return [e(0, 0), e(0, 1), e(0, 2), e(1, 1), e(1, 2), e(2, 2)];
+}
+function symSolve([a, b, c, d, e, f], v) {
+  const A = d * f - e * e, B = c * e - b * f, C = b * e - c * d, det = a * A + b * B + c * C;
+  return mul(symMul([A, B, C, a * f - c * c, b * c - a * e, a * d - b * b], v), 1 / det);
+}
+function congruence(S, k0, k1, k2) {
+  const s0 = symMul(S, k0), s1 = symMul(S, k1), s2 = symMul(S, k2);
+  return [dot(k0, s0), dot(k0, s1), dot(k0, s2), dot(k1, s1), dot(k1, s2), dot(k2, s2)];
+}
+const symConj = (S, R) => congruence(S, [R[0], R[3], R[6]], [R[1], R[4], R[7]], [R[2], R[5], R[8]]);
+const symSkew = (S, [x, y, z]) => congruence(S, [0, -z, y], [z, 0, -x], [-y, x, 0]);
+
+function segSeg(p1, q1, p2, q2) {
+  const d1 = sub(q1, p1), d2 = sub(q2, p2), r = sub(p1, p2);
+  const a = Math.max(1e-8, dot(d1, d1)), e = Math.max(1e-8, dot(d2, d2));
+  const f = dot(d2, r), c = dot(d1, r), b = dot(d1, d2);
+  let s = clamp((b * f - c * e) / Math.max(1e-8, a * e - b * b), 0, 1);
+  const t = clamp((b * s + f) / e, 0, 1);
+  s = clamp((b * t - c) / a, 0, 1);
+  return [mad(p1, d1, s), mad(p2, d2, t)];
+}
+
+export const FRAME = 162;
+
+export class Fight {
+  constructor(M) {
+    this.M = M;
+    this.NB = M.com.length;
+    const both = (a) => [...a, ...a];
+    this.im = both(M.mass.map((m) => 1 / m));
+    this.I = both(M.inertia);
+    this.iI = this.I.map((d) => d.map((v) => 1 / v));
+    const off = (b, p) => sub(p, M.com[b]);
+    this.joints = M.colors.flatMap((c) => [0, 1].flatMap((r) => c.map((j) => {
+      const J = M.joints[j], o = r * this.NB;
+      return { ...J, robot: r, j, a: J.parent + o, b: J.child + o, la: off(J.parent, J.anchor), lb: off(J.child, J.anchor) };
+    })));
+    this.ground = [0, 1].flatMap((r) => M.ground.map(([b, p, rad]) => ({ b: b + r * this.NB, p: off(b, p), rad })));
+    this.caps = M.capsules.map(([b, p, q, rad, dmg]) => ({ b, p: off(b, p), q: off(b, q), rad, dmg }));
+    this.free = M.joints.flatMap((J, j) => [0, 1, 2].filter((k) => J.hi[k] > J.lo[k]).map((k) => [j, k]));
+    this.power = [1, 1];
+    this.x = []; this.q = []; this.v = []; this.w = [];
+    this.reset();
+  }
+
+  reset(noise = 0.6) {
+    const M = this.M, R = Math.random, gauss = () => Math.sqrt(-2 * Math.log(1 - R())) * Math.cos(6.28318 * R());
+    const gap = 3.5 + 2 * R(), ang = R() * 2 * Math.PI;
+    const rad = (M.arena - 0.8 - gap / 2) * Math.sqrt(R()) * noise, th = R() * 2 * Math.PI;
+    for (let r = 0; r < 2; r++) {
+      const s = r ? 1 : -1, yaw = ang + r * Math.PI + noise * 0.5 * gauss(), qy = [Math.cos(yaw / 2), 0, 0, Math.sin(yaw / 2)];
+      const at = [rad * Math.cos(th) + (s * Math.cos(ang) * gap) / 2, rad * Math.sin(th) + (s * Math.sin(ang) * gap) / 2, 0];
+      const kick = [0, 0, 0].map(() => gauss() * 0.25 * noise);
+      for (let b = 0; b < this.NB; b++) {
+        const i = r * this.NB + b;
+        this.x[i] = add(qrot(qy, M.stand_x[b]), at);
+        this.q[i] = qmul(qy, M.stand_q[b]);
+        this.v[i] = kick.slice(); this.w[i] = [0, 0, 0];
+      }
+    }
+    this.hp = [M.max_hp, M.max_hp]; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.foot = [[0, 0], [0, 0]];
+    this.target = [0, 1].map(() => this.free.map(([j, k]) => M.joints[j].def[k]));
+    this.power = [1, 1];
+    this.t = 0;
+  }
+
+  actionToTarget(a) {
+    return this.free.map(([j, k], i) => {
+      const J = this.M.joints[j], v = clamp(a[i], -1, 1);
+      return J.def[k] + v * (v > 0 ? J.hi[k] - J.def[k] : J.def[k] - J.lo[k]);
+    });
+  }
+
+  capWorld(i, r) {
+    const c = this.caps[i], b = c.b + r * this.NB;
+    return [add(this.x[b], qrot(this.q[b], c.p)), add(this.x[b], qrot(this.q[b], c.q))];
+  }
+
+  pickPairs() {
+    const n = this.caps.length, A = [], B = [], out = [];
+    for (let i = 0; i < n; i++) { A.push(this.capWorld(i, 0)); B.push(this.capWorld(i, 1)); }
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const [p, q] = segSeg(...A[i], ...B[j]), d = sub(p, q);
+      out.push([Math.sqrt(dot(d, d)) - this.caps[i].rad - this.caps[j].rad, i, j]);
+    }
+    return out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs);
+  }
+
+  substep(rot, pairs, ev) {
+    const { M, x, q, v, w, im } = this, H = M.h, n = x.length, up = [0, 0, 1];
+    const x0 = x.slice(), q0 = q.slice(), S = [], dth = [];
+    for (let i = 0; i < n; i++) {
+      v[i] = [v[i][0], v[i][1], v[i][2] - M.grav * H];
+      let wl = qrot(qconj(q[i]), w[i]);
+      const I = this.I[i], g = cross(wl, [I[0] * wl[0], I[1] * wl[1], I[2] * wl[2]]);
+      wl = wl.map((e, k) => e - H * this.iI[i][k] * g[k]);
+      w[i] = qrot(q[i], wl);
+      x[i] = mad(x[i], v[i], H);
+      q[i] = qapply(q[i], mul(w[i], H));
+      S[i] = symFrom(qmat(q[i]), this.iI[i]);
+      dth[i] = [0, 0, 0];
+    }
+
+    // robot-vs-robot contacts (Jacobi: gather first, then apply)
+    const hits = [], cnt = new Array(n).fill(0);
+    for (const [, i, j] of pairs) {
+      const [pa, pb] = segSeg(...this.capWorld(i, 0), ...this.capWorld(j, 1));
+      const A = this.caps[i], B = this.caps[j], a = A.b, b = B.b + this.NB;
+      const d = sub(pa, pb), dist = Math.sqrt(Math.max(1e-10, dot(d, d))), depth = A.rad + B.rad - dist;
+      if (depth <= 0) continue;
+      cnt[a]++; cnt[b]++;
+      const nrm = mul(d, 1 / dist), ra = sub(pa, x[a]), rb = sub(pb, x[b]);
+      const rel = sub(add(v[a], cross(w[a], ra)), add(v[b], cross(w[b], rb))), speed = Math.sqrt(dot(rel, rel));
+      const resp = (u) => { const ca = cross(ra, u), cb = cross(rb, u); return im[a] + im[b] + dot(ca, symMul(S[a], ca)) + dot(cb, symMul(S[b], cb)); };
+      const lam = Math.min(depth, 6 * H) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
+      const sl = Math.sqrt(Math.max(1e-12, dot(slip, slip))), td = mul(slip, 1 / sl);
+      const lt = Math.min((sl * H) / resp(td), M.mu_body * lam);
+      hits.push({ a, b, ra, rb, P: mad(mul(nrm, lam), td, -lt) });
+      const ab = i < 2, bb = j < 2;
+      if (ab && bb) {
+        if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }
+      } else if (ab || bb) {
+        const slot = ab ? i : 2 + j, s = clamp(speed - M.hit_speed, 0, 12) * Math.max(A.dmg, B.dmg);
+        if (s > ev.best[slot]) { ev.best[slot] = s; ev.pos[slot] = pa; }
+      }
+    }
+    for (const { a, b, ra, rb, P } of hits) {
+      const p = mul(P, 1 / Math.max(cnt[a], cnt[b]));
+      x[a] = mad(x[a], p, im[a]); x[b] = mad(x[b], p, -im[b]);
+      dth[a] = add(dth[a], symMul(S[a], cross(ra, p)));
+      dth[b] = sub(dth[b], symMul(S[b], cross(rb, p)));
+    }
+
+    // ground contacts, also Jacobi
+    const gs = [], gc = new Array(n).fill(0), ng = M.ground.length;
+    this.ground.forEach((g, gi) => {
+      const b = g.b, arm = qrot(q[b], g.p), p = add(x[b], arm), depth = g.rad - p[2];
+      if (depth <= 0 || p[0] * p[0] + p[1] * p[1] >= M.arena * M.arena || p[2] <= -0.25) return;
+      gc[b]++;
+      const rob = gi >= ng ? 1 : 0, k = gi % ng;
+      if (k < 8) ev.foot[rob][k >> 2] = 1;
+      const r = [arm[0], arm[1], arm[2] - g.rad], rn = cross(r, up);
+      const ln = Math.min(depth, 8 * H) / (im[b] + dot(rn, symMul(S[b], rn)));
+      const mv = sub(p, add(x0[b], qrot(q0[b], g.p)));
+      mv[2] = 0;
+      const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
+      const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt))), M.mu_ground * ln);
+      gs.push({ b, r, P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
+    });
+    for (const { b, r, P } of gs) {
+      const p = mul(P, 1 / gc[b]);
+      x[b] = mad(x[b], p, im[b]);
+      dth[b] = add(dth[b], symMul(S[b], cross(r, p)));
+    }
+    for (let i = 0; i < n; i++) q[i] = qapply(q[i], dth[i]);
+
+    // joints, colour by colour (no body repeats inside a colour)
+    for (const J of this.joints) {
+      const { a, b } = J, Sa = S[a], Sb = S[b], f = this.power[J.robot];
+      const rq = qmul(qconj(q[a]), q[b]), rq0 = qmul(qconj(q0[a]), q0[b]), rv = rotvec(rq);
+      const want = rot[J.robot][J.j], tgt = [], kp = [], kd = [], tau = [];
+      for (let k = 0; k < 3; k++) {
+        const lim = clamp(rv[k], J.lo[k], J.hi[k]), out = Math.abs(rv[k] - lim) > 1e-6;
+        tgt[k] = out ? lim : want[k];
+        kp[k] = (out ? 4000 : J.kp * f) * H * H;
+        kd[k] = (out ? 20 : J.kd) * H;
+        tau[k] = (out ? 1500 : J.tau * f) * H * H;
+      }
+      const err = qvec2(qmul(rq, qconj(qexp(tgt)))), dq = qvec2(qmul(rq, qconj(rq0)));
+      const R = qmat(q[a]), W = symConj(symAdd(Sa, Sb), R), rhs = [];
+      for (let k = 0; k < 3; k++) {
+        const g = 1 / (kp[k] + kd[k]);
+        W[[0, 3, 5][k]] += g;
+        rhs[k] = -(kp[k] * err[k] + kd[k] * dq[k]) * g;
+      }
+      const l = symSolve(W, rhs).map((e, k) => clamp(e, -tau[k], tau[k]));
+      const lw = [0, 3, 6].map((o) => R[o] * l[0] + R[o + 1] * l[1] + R[o + 2] * l[2]);
+      q[a] = qapply(q[a], mul(symMul(Sa, lw), -1));
+      q[b] = qapply(q[b], symMul(Sb, lw));
+      const ra = qrot(q[a], J.la), rb = qrot(q[b], J.lb), C = sub(add(x[b], rb), add(x[a], ra));
+      const K = symAdd(symSkew(Sa, ra), symSkew(Sb, rb)), m = im[a] + im[b];
+      K[0] += m; K[3] += m; K[5] += m;
+      const P = mul(symSolve(K, C), -1);
+      x[a] = mad(x[a], P, -im[a]); x[b] = mad(x[b], P, im[b]);
+      q[a] = qapply(q[a], mul(symMul(Sa, cross(ra, P)), -1));
+      q[b] = qapply(q[b], symMul(Sb, cross(rb, P)));
+    }
+
+    for (let i = 0; i < n; i++) {
+      v[i] = sub(x[i], x0[i]).map((e) => clamp(e / H, -25, 25) * 0.9998);
+      w[i] = qvec2(qmul(q[i], qconj(q0[i]))).map((e) => clamp(e / H, -45, 45) * 0.9995);
+    }
+  }
+
+  // Advance 1/60 s toward the joint targets. Returns hits as [damage, x, y, z] by blade.
+  tick(target) {
+    const { M } = this;
+    target = target.map((t, r) => t.map((v, i) => this.target[r][i] + M.smooth * (v - this.target[r][i])));
+    this.target = target;
+    const rot = target.map((t) => {
+      const r = M.joints.map(() => [0, 0, 0]);
+      this.free.forEach(([j, k], i) => (r[j][k] = t[i]));
+      return r;
+    });
+    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]] };
+    const pairs = this.pickPairs();
+    for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, ev);
+    this.foot = ev.foot;
+    const T = M.tick, dmg = [0, 0, 0, 0];
+    for (let s = 0; s < 4; s++) {
+      const r = s >> 1, k = s & 1;
+      if (this.cool[r][k] <= 0 && ev.best[s] > 0) {
+        dmg[s] = M.hit_damage * ev.best[s];
+        this.cool[r][k] = M.hit_cooldown;
+      } else this.cool[r][k] = Math.max(0, this.cool[r][k] - T);
+    }
+    this.hp = [Math.max(0, this.hp[0] - dmg[2] - dmg[3]), Math.max(0, this.hp[1] - dmg[0] - dmg[1])];
+    for (let r = 0; r < 2; r++) {
+      const o = r * this.NB, low = this.x[o][2] < 0.5 || this.x[o + 1][2] < 0.75 || this.head(r)[2] < 0.9;
+      this.down[r] = low ? this.down[r] + T : 0;
+    }
+    return { dmg, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
+  }
+
+  head(r) { const b = r * this.NB + 1; return add(this.x[b], qrot(this.q[b], sub(this.M.head, this.M.com[1]))); }
+
+  // Everything one robot sees, in its own heading frame. Order matches env.py.
+  observe(me) {
+    const { M, NB } = this, you = 1 - me, o = [], X = (r, b) => this.x[r * NB + b], Q = (r, b) => this.q[r * NB + b];
+    const forward = (r) => qrot(Q(r, 0), [1, 0, 0]);
+    const f = forward(me), l = Math.sqrt(Math.max(1e-6, f[0] * f[0] + f[1] * f[1])), c = f[0] / l, s = f[1] / l;
+    const org = [X(me, 0)[0], X(me, 0)[1], 0];
+    const vec = (p) => [c * p[0] + s * p[1], -s * p[0] + c * p[1], p[2]], loc = (p) => vec(sub(p, org));
+    const put = (p, k = 1, lim = 1e9) => { for (const e of p) o.push(clamp(e * k, -lim, lim)); };
+    const each = (fn) => { for (let b = 0; b < NB; b++) fn(b); };
+    const edge = (r) => clamp(M.arena - Math.sqrt(Math.max(1e-8, X(r, 0)[0] ** 2 + X(r, 0)[1] ** 2)), -1, 2);
+    const blade = (r, i, end) => this.capWorld(i, r)[end];
+    each((b) => put(loc(X(me, b))));
+    each((b) => put(vec(this.v[me * NB + b]), 0.2));
+    for (const J of M.joints) put(qvec2(qmul(qconj(Q(me, J.parent)), Q(me, J.child))));
+    for (const J of M.joints) put(qrot(qconj(Q(me, J.parent)), sub(this.w[me * NB + J.child], this.w[me * NB + J.parent])), 0.1);
+    put(vec(qrot(Q(me, 0), [0, 0, 1]))); put(vec(qrot(Q(me, 1), [0, 0, 1]))); put(vec(this.w[me * NB]), 0.2);
+    put(loc(blade(me, 0, 1))); put(loc(blade(me, 1, 1)));
+    each((b) => put(loc(X(you, b)), 1, 6));
+    each((b) => put(vec(this.v[you * NB + b]), 0.2));
+    put(loc(blade(you, 0, 0)), 1, 6); put(loc(blade(you, 1, 0)), 1, 6);
+    put(loc(blade(you, 0, 1)), 1, 6); put(loc(blade(you, 1, 1)), 1, 6);
+    put(loc(this.head(you)), 1, 6); put(vec(forward(you)));
+    const cen = vec(mul(org, -1));
+    o.push(cen[0] / M.arena, cen[1] / M.arena, edge(me), this.hp[me] / M.max_hp, this.hp[you] / M.max_hp);
+    put(this.cool[me], 2); put(this.cool[you], 2); put(this.foot[me]); put(this.foot[you]);
+    put(this.target[me]);
+    const d = loc(X(you, 0));
+    o.push(X(me, 0)[2], Math.sqrt(clamp(dot(d, d), 1e-8, 36)), X(you, 0)[2], edge(you));
+    return Float32Array.from(o, (e) => clamp(e, -10, 10));
+  }
+
+  // Who has lost and why, using the same rules as training.
+  judge(maxSeconds, downLimit) {
+    const hp = this.hp.map((h) => h <= 0), ring = [0, 1].map((r) => this.x[r * this.NB][2] < -0.6);
+    const down = this.down.map((d, r) => d > downLimit && !ring[r]);
+    const lost = [0, 1].map((r) => hp[r] || ring[r] || down[r]), any = (a) => a[0] || a[1];
+    if (!any(lost)) return this.t >= maxSeconds ? { lost, winner: null, reason: "timeout" } : null;
+    return { lost, winner: lost[0] && lost[1] ? null : lost[0] ? "blue" : "red", reason: any(hp) ? "blades" : any(ring) ? "ringout" : "knockdown" };
+  }
+
+  // Snapshot for playback: poses, hp, hits, blade clash.
+  frame(ev) {
+    const f = new Float32Array(FRAME);
+    this.x.forEach((p, i) => { f.set(p, i * 7); f.set(this.q[i], i * 7 + 3); });
+    f.set(this.hp, 140);
+    ev.dmg.forEach((d, s) => f.set([d, ...ev.pos[s]], 142 + s * 4));
+    f.set([ev.clash, ...ev.clashPos], 158);
+    return f;
+  }
+}
