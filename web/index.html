@@ -2,13 +2,17 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
 <title>Blade Bots</title>
 <link rel="icon" href="data:,">
 <style>
-  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
-  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; image-rendering: pixelated; image-rendering: crisp-edges; }
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; overscroll-behavior: none; }
+  #view { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; image-rendering: pixelated; image-rendering: crisp-edges; }
   #hud { pointer-events: none; }
-  #menu { position: fixed; top: 24px; left: 24px; width: 330px; padding: 16px 18px; color: #d8c8b0;
+  #menu { position: fixed; top: 24px; left: 24px; width: 330px; padding: 16px 18px; box-sizing: border-box; max-width: calc(100vw - 24px);
+          max-height: calc(100% - 48px); overflow-y: auto; z-index: 2; color: #d8c8b0;
           background: #1a1410f2; border: 3px solid; border-color: #6b5a48 #2c231b #2c231b #6b5a48;
           font: 13px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; }
   #menu[hidden] { display: none; }
@@ -23,12 +27,27 @@
   #chart { width: 100%; height: 110px; margin-top: 12px; background: #0c0907; display: block; position: static; image-rendering: auto; }
   #stats, #backend, #keys { margin: 8px 0 0; }
   #keys { color: #a89880; display: grid; grid-template-columns: 110px 1fr; }
+  #touch { display: none; position: fixed; top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); gap: 6px; }
+  #touch button { font: 13px ui-monospace, "DejaVu Sans Mono", monospace; color: #f0e4d0; background: #33291fd9; border: 2px solid #6b5a48;
+          min-width: 58px; min-height: 44px; padding: 0 8px; touch-action: manipulation; }
+  #touch button:active { background: #55402c; }
+  .forTouch { display: none; }
+  @media (hover: none) and (pointer: coarse) {
+    #touch { display: flex; }
+    .forTouch { display: block; } #menu #keys { display: none; }
+    #menu { top: calc(12px + env(safe-area-inset-top)); left: 12px; width: 360px; max-height: calc(100% - 24px - env(safe-area-inset-top)); }
+    #menu select, #menu button { font-size: 16px; min-height: 44px; }
+    #menu .check { min-height: 44px; }
+  }
 </style>
 <script type="importmap">{"imports": {"three": "./vendor/three.module.js"}}</script>
 </head>
 <body>
 <canvas id="view"></canvas>
 <canvas id="hud"></canvas>
+<div id="touch">
+  <button id="tNew">New</button><button id="tPause">Pause</button><button id="tSlow">Slow</button><button id="tMenu">Menu</button>
+</div>
 <div id="menu" hidden>
   <h1>PICK YOUR FIGHTERS</h1>
   <label>Run <select id="run"></select></label>
@@ -39,13 +58,15 @@
   <canvas id="chart" width="588" height="220"></canvas>
   <div id="stats"></div>
   <div id="backend"></div>
+  <p class="forTouch">Drag to move around the fight. Pinch to zoom.</p>
+  <button id="close" class="forTouch">Close</button>
   <div id="keys">
     <span>Mouse, WASD</span><span>fly around</span>
     <span>Space / C</span><span>up / down</span>
     <span>Shift</span><span>fly faster</span>
     <span>N</span><span>new fight</span>
     <span>P / F</span><span>pause / slow motion</span>
-    <span>O</span><span>auto camera</span>
+    <span>O / wheel</span><span>auto camera / its zoom</span>
     <span>V / H / K</span><span>pixel size / HUD / sound</span>
     <span>M</span><span>close this menu</span>
   </div>
