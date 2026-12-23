@@ -71,13 +71,15 @@ let frames = [], head = 0, done = 0, over = false, result = null;
 let paused = false, speed = 1, names = ["", ""], notice = "LOADING", clashCool = 0, backend = "", session = 0;
 const score = { red: 0, blue: 0 };
 
+// "Latest" is the brain still in training, or in the published copy the newest one there
+const chosen = (side) => (pick[side] === "latest" && runs[pick.run]?.latest === false ? runs[pick.run].ckpts.at(-1) : pick[side]);
 async function loadBrain(side) {
-  const r = await fetch(`data/brains/${pick.run}/${pick[side]}.${side}.bin`);
+  const r = await fetch(`data/brains/${pick.run}/${chosen(side)}.${side}.bin`);
   if (!r.ok) throw new Error("NO FIGHTERS YET - TRAIN FIRST");
   return new Float32Array(await r.arrayBuffer());
 }
 const label = (c) => {
-  const n = pick[c] === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(pick[c].slice(5));
+  const f = chosen(c), n = f === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(f.slice(5));
   return Number.isFinite(n) ? `GEN ${n}` : "";
 };
 

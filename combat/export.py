@@ -73,7 +73,7 @@ def state(default):
 def main():
     ap = argparse.ArgumentParser(description="write a static, Python-free copy of the game to dist/")
     ap.add_argument("--run", default="main")
-    ap.add_argument("--keep", type=int, default=12, help="how many checkpoints to include")
+    ap.add_argument("--keep", type=int, default=0, help="include at most this many checkpoints (0 = all that are kept)")
     ap.add_argument("--add", action="store_true", help="keep the generations already in dist/ and add only the newest")
     a = ap.parse_args()
     st = state(a.run)
@@ -85,9 +85,13 @@ def main():
     if a.add and old.exists():
         have = json.loads(old.read_text())["runs"].get(a.run, {}).get("ckpts", [])
         c = [x for x in c if x in have or x == c[-1]]
-    elif len(c) > a.keep:
+    elif 1 < a.keep < len(c):
         c = [c[round(i * (len(c) - 1) / (a.keep - 1))] for i in range(a.keep)]
-    r[a.run]["ckpts"] = c
+    if not c:
+        raise SystemExit("no finished generation to export yet")
+    # the fighters still in training stay home, and so does what was measured after the newest one here
+    newest = int(c[-1].split("_")[1])
+    r[a.run].update(ckpts=c, latest=False, metrics=[m for m in r[a.run]["metrics"] if m["iter"] <= newest])
     dist = ROOT / "dist"
     shutil.copytree(ROOT / "web", dist, dirs_exist_ok=True)
     out = dist / "data" / "brains" / a.run
@@ -95,11 +99,11 @@ def main():
     out.mkdir(parents=True)
     (dist / "data" / "model.json").write_text(model_json())
     (dist / "data" / "state.json").write_text(json.dumps(st))
-    for name in c + ["latest"]:
+    for name in c:
         for i, side in enumerate(("red", "blue")):
             (out / f"{name}.{side}.bin").write_bytes(brain_bytes(RUNS / a.run / f"{name}.pt", i))
     size = sum(f.stat().st_size for f in dist.rglob("*") if f.is_file())
-    print(f"wrote {dist} ({size/1e6:.1f} MB, {len(c)+1} generations). Any static file server can host it.")
+    print(f"wrote {dist} ({size/1e6:.1f} MB, {len(c)} generations). Any static file server can host it.")
 
 
 if __name__ == "__main__":
