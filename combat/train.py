@@ -56,6 +56,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="main")
     ap.add_argument("--envs", type=int, default=4096)
+    ap.add_argument("--opponents", type=int, default=8, help="how many past fighters to face at a time")
     ap.add_argument("--horizon", type=int, default=24)
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--minibatches", type=int, default=4)
@@ -129,7 +130,7 @@ def main():
     env.t = torch.randint(0, env.max_steps // 2, (N,), device=dev).float()
 
     # The last quarter of envs face frozen snapshots: G groups, alternating side.
-    G = 8
+    G = a.opponents
     ng = N // 4 // G
     if it0 == 0:                                        # keep the untouched random brain as generation 0
         o = env.obs().transpose(0, 1)
