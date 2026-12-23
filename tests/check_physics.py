@@ -127,5 +127,24 @@ def swing(kick):
 check("a kick counts, once, for the kicker, and shoves", 0.9 <= n <= 1.1 and other == 0 and none == 0 and push > still + 0.05,
       f"{n:.2f} kicks, opponent moved {push:.2f} m against {still:.2f} m without")
 
+# 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all
+def poke(sideways, part):
+    s.reset(all_, noise=0.0)
+    hand, tip = (t[:, 0, 0] for t in s.blades())
+    way = (tip - hand) / (tip - hand).norm(dim=-1, keepdim=True)
+    side = torch.linalg.cross(way, torch.tensor([0., 0., 1.], device=dev).expand_as(way))
+    side = side / side.norm(dim=-1, keepdim=True)
+    go = side if sideways else way
+    s.x[:, NB:] += (tip + go * 0.22 - s.x[:, NB + part])[:, None]
+    s.v[:, :NB] = 5.0 * go[:, None]
+    cut, stabs = 0, 0
+    for _ in range(6):
+        ev = s.tick(s.adef.expand(64, 2, ACT))
+        cut, stabs = cut + ev["dmg"][:, 0, 0], stabs + ev["stab"][:, 0, 0]   # the poking blade only
+    return cut.mean().item(), stabs.mean().item()
+(deep, n), (edge, none) = poke(False, 1), poke(True, 1)
+check("a stab runs deep where an edge at the same speed does not", n >= 0.9 and none == 0 and deep > 3 * edge and deep < 0.2,
+      f"trunk cut {deep:.3f} by the point ({n:.2f} stabs) against {edge:.3f} edge on")
+
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { buildWorld, buildRobot, Sparks, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
-import { Fight, HEADS, CUTS, HITS, CLASH, DOWN } from "./sim.js";
+import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS } from "./sim.js";
 import { makeBrains } from "./brain.js";
 
 const $ = (id) => document.getElementById(id);
@@ -155,6 +155,7 @@ function effects(f, was) {
   for (let h = 0; h < 4; h++) {
     const o = HITS + h * 4, d = f[o] * 60;                  // share of a part cut through, as a strength
     if (d <= 0) continue;
+    if (f[STABS + h] && !(callout && head < callout.until)) callout = { text: `${h < 2 ? "RED" : "BLUE"} STABS`, color: h < 2 ? "#ff5038" : "#7098ff", until: head + 40 };
     hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
     sparks.burst(hitAt.x, hitAt.y, hitAt.z, 8 + Math.min(40, d * 2), [1, 0.62, 0.15], 2 + d * 0.08);
     for (let i = 0; i < 1 + d / 6; i++) sparks.stain(hitAt.x + Math.random() * 0.8 - 0.4, hitAt.y + Math.random() * 0.8 - 0.4);

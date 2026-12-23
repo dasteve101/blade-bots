@@ -31,8 +31,24 @@ with torch.no_grad():
             keep = [getattr(s, k) for k in before]
             ev = s.tick(tgt)
             cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(),
-                              dmg=ev["dmg"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
+                              dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
             for k, v in zip(before, keep):
                 setattr(s, k, v)
         env.reset(env.step(mu + 0.2 * torch.randn_like(mu))[1])
+    # staged thrusts: a blade's point just short of some part of the opponent, driven at it
+    for speed in (2.5, 4.0, 7.0):
+        s.reset(torch.ones(N, dtype=torch.bool), 0.0)
+        for i in range(N):
+            r, b = i % 2, (i // 2) % 2
+            hand, tip = (t[i, r, b] for t in s.blades())
+            way = (tip - hand) / (tip - hand).norm()
+            goal = s.x[i, 10 * (1 - r) + [1, 0, 6, 3][i % 4]] if i % 5 else s.head()[i, 1 - r]
+            me, you = slice(10 * r, 10 * r + 10), slice(10 * (1 - r), 10 * (1 - r) + 10)
+            s.x[i, you] += tip + way * 0.12 - goal
+            s.v[i, me] = way * speed + 0.3 * torch.randn(3)
+        before, tgt, o = snap(), s.adef.expand(N, 2, -1), env.obs()
+        ev = s.tick(tgt)
+        mu = brain.act(o.transpose(0, 1), sample=False).transpose(0, 1)
+        cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
+                          dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
 (out / "golden.json").write_text(json.dumps(dict(model=json.loads(model_json()), cases=cases)))

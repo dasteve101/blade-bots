@@ -123,7 +123,7 @@ class FightEnv:
         s = self.sim
         after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
-        gain, kick, kicks = 0, 0, 0
+        gain, kick, kicks, stabs = 0, 0, 0, 0
         prev, rate = self.prev_a, 0
         events = []
         was_down = s.down
@@ -132,6 +132,7 @@ class FightEnv:
             gain = gain + (ev["cuts"] * self.value).sum(-1).flip(1)      # by attacker
             kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
             kicks = kicks + (ev["kick"] > 0)
+            stabs = stabs + ev["stab"].sum(-1)
             rate = rate + (a[:, :, k] - prev).square().mean(-1)
             prev = a[:, :, k]
             events.append(ev)
@@ -200,7 +201,7 @@ class FightEnv:
                     tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & (tall > 0.8) & ~s.beaten,
                     rose=(was_down > 0.5) & (s.down == 0) & ~s.beaten,
                     counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
-                    kicks=kicks, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
+                    kicks=kicks, stabs=stabs, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
         return reward, end, info
 
     def reset(self, mask):

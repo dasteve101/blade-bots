@@ -73,8 +73,8 @@ function segSeg(p1, q1, p2, q2) {
   return [mad(p1, d1, s), mad(p2, d2, t)];
 }
 
-// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down
-export const FRAME = 196, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194;
+// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down, 4 stab flags
+export const FRAME = 200, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194, STABS = 196;
 
 export class Fight {
   constructor(M) {
@@ -200,8 +200,13 @@ export class Fight {
       if (ab && bb) {
         if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }
       } else if (ab || bb) {
-        const slot = ab ? i : 2 + j, s = clamp(speed - M.hit_speed, 0, 12) * Math.max(A.dmg, B.dmg);
-        if (s > ev.best[slot]) { ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = this.partOf[ab ? j : i]; }
+        const slot = ab ? i : 2 + j, slash = clamp(speed - M.hit_speed, 0, 12), part = this.partOf[ab ? j : i];
+        // a stab: near the point, moving mostly along the blade
+        const [blade, body, at] = ab ? [A, a, pa] : [B, b, pb], ax = sub(blade.q, blade.p), dir = qrot(q[body], mul(ax, 1 / Math.sqrt(dot(ax, ax))));
+        const along = dot(rel, dir) * (ab ? 1 : -1), miss = sub(sub(at, x[body]), qrot(q[body], blade.q)), [gain, most] = part <= 1 ? M.stab.core : M.stab.limb;
+        const stab = dot(miss, miss) < M.stab.tip ** 2 && along > M.stab.line * speed ? Math.min(Math.max(0, along - M.stab.speed) * gain, most) : 0;
+        const s = Math.max(slash, stab) * Math.max(A.dmg, B.dmg);
+        if (s > ev.best[slot]) { ev.stab[slot] = +(stab > slash); ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = part; }
       }
     }
     for (const { a, b, ra, rb, P } of hits) {
@@ -284,7 +289,7 @@ export class Fight {
       this.free.forEach(([j, k], i) => (r[j][k] = t[i]));
       return r;
     });
-    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], severed: [] };
+    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], stab: [0, 0, 0, 0], severed: [] };
     const gone = [this.gone(0), this.gone(1)], pairs = this.pickPairs(gone);
     for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, gone, ev);
     this.foot = ev.foot.map((f, r) => f.map((v, k) => (gone[r][[7, 9][k]] ? 0 : v)));
@@ -311,7 +316,7 @@ export class Fight {
       const o = r * this.NB, risen = this.head(r)[2] > 1.35 && this.x[o][2] > 0.75, low = this.x[o][2] < 0.5 || this.x[o + 1][2] < 0.75 || this.head(r)[2] < 0.9;
       this.down[r] = low ? this.down[r] + T : risen ? 0 : this.down[r];
     }
-    return { dmg, severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
+    return { dmg, stab: ev.stab.map((s, k) => (dmg[k] > 0 ? s : 0)), severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
   }
 
   // A severed head is only for show: it tumbles, bounces and rolls, and touches nothing.
@@ -391,6 +396,7 @@ export class Fight {
     ev.dmg.forEach((d, s) => f.set([d, ...ev.pos[s]], HITS + s * 4));
     f.set([ev.clash, ...ev.clashPos], CLASH);
     f.set(this.down, DOWN);
+    f.set(ev.stab, STABS);
     return f;
   }
 }

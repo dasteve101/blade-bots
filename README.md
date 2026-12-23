@@ -37,7 +37,8 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 ## Rules
 
 - There is no health. A blade moving faster than 3.5 m/s cuts what it hits, and
-  cuts deepen until the part comes off. Faster swings cut deeper; thighs and the
+  cuts deepen until the part comes off. A stab, landing point first,
+  counts from 2 m/s and cuts deepest in the head and trunk. Faster swings cut deeper; thighs and the
   trunk are tougher than forearms. A lost arm takes its blade with it.
 - The fight runs on for about three seconds after a win, and the winner is trained
   to stay on its feet.
