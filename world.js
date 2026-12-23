@@ -116,10 +116,11 @@ export function buildRobot(scene, M, color) {
   const metal = new THREE.MeshLambertMaterial({ map: steel() });
   const glow = new THREE.MeshBasicMaterial({ color: red ? 0xffc040 : 0x80f0ff });
   const edge = new THREE.MeshLambertMaterial({ color: 0xd8dce4, emissive: red ? 0x702010 : 0x103070 });
-  const bodies = M.com.map(() => { const g = new THREE.Group(); scene.add(g); return g; });
+  const com = [...M.com, M.head], HEAD = 10;             // the head is its own piece so it can come off
+  const bodies = com.map(() => { const g = new THREE.Group(); scene.add(g); return g; });
 
   const put = (b, mesh, x, y, z) => {
-    mesh.position.set(x - M.com[b][0], y - M.com[b][1], z - M.com[b][2]);
+    mesh.position.set(x - com[b][0], y - com[b][1], z - com[b][2]);
     mesh.castShadow = mesh.receiveShadow = true;
     bodies[b].add(mesh);
     return mesh;
@@ -147,14 +148,14 @@ export function buildRobot(scene, M, color) {
   box(1, dark, -0.15, 0, 1.38, 0.09, 0.22, 0.20);
   box(1, glow, 0.128, 0, 1.38, 0.02, 0.07, 0.07);
   box(1, metal, 0, 0, 1.54, 0.09, 0.09, 0.08);
-  limb(1, main, 0.01, 0, 1.57, 1.79, [0.09, 0.075], [0.10, 0.09]);
-  box(1, glow, 0.103, 0, 1.70, 0.02, 0.13, 0.035);
-  box(1, metal, 0.09, 0, 1.61, 0.05, 0.09, 0.05);
+  limb(HEAD, main, 0.01, 0, 1.57, 1.79, [0.09, 0.075], [0.10, 0.09]);
+  box(HEAD, glow, 0.103, 0, 1.70, 0.02, 0.13, 0.035);
+  box(HEAD, metal, 0.09, 0, 1.61, 0.05, 0.09, 0.05);
   if (red) for (const s of [1, -1]) {            // horns
-    const h = put(1, new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.17, 4), metal), 0.02, s * 0.11, 1.83);
+    const h = put(HEAD, new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.17, 4), metal), 0.02, s * 0.11, 1.83);
     h.rotation.set(Math.PI / 2 - s * 0.45, 0, 0);
   } else {                                       // crest
-    box(1, metal, -0.02, 0, 1.84, 0.20, 0.03, 0.10);
+    box(HEAD, metal, -0.02, 0, 1.84, 0.20, 0.03, 0.10);
   }
 
   const dir = new THREE.Vector3(M.tip[0] - M.hand[0], 0, M.tip[2] - M.hand[2]);
@@ -196,7 +197,16 @@ export function buildRobot(scene, M, color) {
     f1.castShadow = f2.castShadow = true;
     foot.add(f1, f2);
   }
-  return bodies;
+  // hot metal where a part is being cut through; both halves show it once severed
+  const hot = new THREE.MeshBasicMaterial({ color: 0xff9020 }), wounds = [];
+  const wound = (part, parent, child, at, size) => {
+    const pair = [parent, child].map((b) => put(b, new THREE.Mesh(new THREE.IcosahedronGeometry(size, 0), hot), ...at));
+    pair.forEach((m) => { m.castShadow = false; m.visible = false; });
+    wounds.push({ part, pair });
+  };
+  wound(0, 1, HEAD, [0, 0, 1.56], 0.085);
+  M.joints.forEach((J, j) => wound(j + 1, J.parent, J.child, J.anchor, [0.17, 0.12, 0.085, 0.12, 0.085, 0.12, 0.1, 0.12, 0.1][j]));
+  return { bodies, wounds };
 }
 
 // ---- sparks and floor scorches ------------------------------------------------

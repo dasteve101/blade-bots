@@ -1,19 +1,18 @@
 import * as THREE from "three";
 import { buildWorld, buildRobot, Sparks, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
-import { Fight } from "./sim.js";
+import { Fight, HEADS, CUTS, HITS, CLASH } from "./sim.js";
 import { makeBrains } from "./brain.js";
 
 const $ = (id) => document.getElementById(id);
 const M = await (await fetch("data/model.json")).json();
-const HP = 140, HIT = 142, CLASH = 158;
 
 const renderer = new THREE.WebGLRenderer({ canvas: $("view"), antialias: false });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.BasicShadowMap;
 const { scene, flash, sky } = buildWorld(M.arena);
 const robots = [buildRobot(scene, M, "red"), buildRobot(scene, M, "blue")];
-const parts = robots.flat();
+const parts = robots.flatMap((r) => r.bodies.slice(0, 10)), heads = robots.map((r) => r.bodies[10]);
 const sparks = new Sparks(scene, M.arena);
 const post = buildPost();
 const hud = new Hud($("hud"));
@@ -92,7 +91,7 @@ async function newFight() {
     if (!live()) return;
     backend = brains.name;
     $("backend").textContent = brains.name === "WEBGPU" ? "Brains are running on WebGPU." : `Brains are running on the CPU (${made.why}).`;
-    frames = []; head = 0; done = 0; over = false; result = null; notice = "";
+    frames = []; callout = null; head = 0; done = 0; over = false; result = null; notice = "";
     names = [label("red"), label("blue")];
     sparks.clear();
     let after = 0;
@@ -100,8 +99,7 @@ async function newFight() {
       if (frames.length - head > 45) { await new Promise((r) => setTimeout(r, 15)); continue; }
       const acts = await brains.act(see()), n = fight.free.length;
       for (let k = 0; k < M.chunk; k++) {
-        const hp = fight.hp, ev = fight.tick(acts.map((a) => fight.actionToTarget(a.subarray(k * n, (k + 1) * n))));
-        if (result) fight.hp = hp;                          // no scoring after the bell
+        const ev = fight.tick(acts.map((a) => fight.actionToTarget(a.subarray(k * n, (k + 1) * n))));
         if (live()) frames.push(fight.frame(ev));
       }
       fight.t += M.chunk * M.tick;
@@ -109,7 +107,8 @@ async function newFight() {
       if (result) { after += M.chunk; over = after >= RULES.aftermath; continue; }
       const j = fight.judge(RULES.seconds, RULES.down);
       if (j) {
-        result = { winner: j.winner, reason: j.reason, tick: frames.length - 1 };
+        result = { winner: j.winner, reason: j.reason, legs: j.legs, tick: frames.length - 1 };
+        fight.sealed = true;                                // no more cutting after the bell
         fight.power = j.lost.map((l) => (l ? 0.02 : 1));    // the beaten robot goes limp
       }
     }
@@ -124,16 +123,37 @@ const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), hitAt = new THRE
 function pose(f) {
   const i = Math.min(Math.floor(f), frames.length - 1), j = Math.min(i + 1, frames.length - 1), k = f - i;
   const A = frames[i], B = frames[j];
-  for (let b = 0; b < 20; b++) {
-    const o = b * 7, p = parts[b];
+  for (let b = 0; b < 22; b++) {
+    const o = b * 7, p = b < 20 ? parts[b] : heads[b - 20];
     p.position.set(A[o] + (B[o] - A[o]) * k, A[o + 1] + (B[o + 1] - A[o + 1]) * k, A[o + 2] + (B[o + 2] - A[o + 2]) * k);
     qa.set(A[o + 4], A[o + 5], A[o + 6], A[o + 3]); qb.set(B[o + 4], B[o + 5], B[o + 6], B[o + 3]);
     p.quaternion.copy(qa.slerp(qb, k));
   }
 }
-function effects(f) {
+const PART_NAME = ["HEAD", "", "ARM", "FOREARM", "ARM", "FOREARM", "LEG", "SHIN", "LEG", "SHIN"];
+let callout = null;
+function showWounds(f) {
+  robots.forEach((r, i) => r.wounds.forEach(({ part, pair }) => {
+    const c = f[CUTS + i * 10 + part], s = c >= 1 ? 1 : c > 0.2 ? 0.35 + c * 0.6 : 0;
+    for (const m of pair) { m.visible = s > 0; m.scale.setScalar(s || 1); }
+  }));
+}
+function severed(f, was) {
+  for (let i = 0; i < 20; i++) {
+    const o = CUTS + i;
+    if (f[o] < 1 || was[o] >= 1) continue;
+    const r = i / 10 | 0, part = i % 10, at = robots[r].wounds[part].pair[0].getWorldPosition(new THREE.Vector3());
+    sparks.burst(at.x, at.y, at.z, 70, [1, 0.45, 0.1], 4);
+    for (let k = 0; k < 14; k++) sparks.stain(at.x + Math.random() * 1.6 - 0.8, at.y + Math.random() * 1.6 - 0.8);
+    flash.position.copy(at); flash.intensity = 22;
+    clang(at, 0.5, true); clang(at, 0.5, false);
+    if (PART_NAME[part]) callout = { text: `${r ? "BLUE" : "RED"} LOSES ${/^[AEIOU]/.test(PART_NAME[part]) ? "AN" : part ? "A" : "ITS"} ${PART_NAME[part]}`, color: r ? "#7098ff" : "#ff5038", until: head + 80 };
+  }
+}
+function effects(f, was) {
+  severed(f, was);
   for (let h = 0; h < 4; h++) {
-    const o = HIT + h * 4, d = f[o];
+    const o = HITS + h * 4, d = f[o] * 60;                  // share of a part cut through, as a strength
     if (d <= 0) continue;
     hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
     sparks.burst(hitAt.x, hitAt.y, hitAt.z, 8 + Math.min(40, d * 2), [1, 0.62, 0.15], 2 + d * 0.08);
@@ -291,24 +311,24 @@ function chart(rows) {
   const c = $("chart"), g = c.getContext("2d"), W = c.width, H = c.height;
   g.clearRect(0, 0, W, H);
   if (rows.length < 2) { $("stats").textContent = "No training history yet."; return; }
-  const max = Math.max(20, ...rows.map((r) => r.dmg)), last = rows.at(-1);
+  const max = Math.max(2, ...rows.map((r) => r.cuts)), last = rows.at(-1);
   const line = (key, top, color) => {
     g.strokeStyle = color; g.lineWidth = 4; g.beginPath();
     rows.forEach((r, i) => g.lineTo((i / (rows.length - 1)) * W, H - 6 - (r[key] / top) * (H - 40)));
     g.stroke();
   };
-  line("dmg", max, "#e8a030");
-  line("blades", 1, "#d8d0c0");
+  line("cuts", max, "#e8a030");
+  line("beheaded", 1, "#d8d0c0");
   g.font = "20px monospace";
-  g.fillStyle = "#e8a030"; g.fillText("damage per fight", 8, 22);
-  g.fillStyle = "#d8d0c0"; g.fillText("won by blades", 230, 22);
+  g.fillStyle = "#e8a030"; g.fillText("parts cut per fight", 8, 22);
+  g.fillStyle = "#d8d0c0"; g.fillText("beheadings", 262, 22);
   $("stats").textContent = `Generation ${last.iter}, ${(last.steps / 1e6).toFixed(0)}M samples. Average fight: ${last.seconds.toFixed(1)} s, ` +
-    `${last.dmg.toFixed(0)} damage. Ended by blades ${(last.blades * 100).toFixed(0)}%, ring-out ${(last.ringout * 100).toFixed(0)}%, ` +
-    `knockdown ${(last.knockdown * 100).toFixed(0)}%, time ${(last.timeout * 100).toFixed(0)}%.`;
+    `${last.cuts.toFixed(1)} parts cut off. Ended by ` + [["beheaded", "beheading"], ["halved", "cut in half"], ["disarmed", "disarming"],
+      ["knockdown", "going down"], ["ringout", "ring-out"], ["timeout", "time"]].map(([k, t]) => `${t} ${(last[k] * 100).toFixed(0)}%`).join(", ") + ".";
 }
 
 // ---- main loop ------------------------------------------------------------------------------
-const HOW = { blades: "CUT DOWN", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
+const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
 let then = performance.now(), endWait = 0, counted = null;
 function loop(now) {
   requestAnimationFrame(loop);
@@ -318,7 +338,8 @@ function loop(now) {
   if (frames.length) {
     head = Math.min(head + sdt * 60, frames.length - 1);
     pose(head);
-    while (done < Math.floor(head)) effects(frames[++done]);
+    showWounds(frames[Math.floor(head)]);
+    while (done < Math.floor(head)) { done++; effects(frames[done], frames[done - 1]); }
     if (over && head >= frames.length - 1) {
       endWait += dt;
       if (endWait > 0.6 && !paused) { endWait = -1e9; newFight(); }
@@ -338,11 +359,12 @@ function loop(now) {
   const cur = frames[Math.floor(head)];
   const tick = ended ? result.tick : head;
   hud.draw({
-    show: showHud, hp: cur ? [cur[HP], cur[HP + 1]] : [100, 100], time: tick / 60, paused, speed,
-    red: `${names[0]} WINS ${score.red}`, blue: `${names[1]} WINS ${score.blue}`,
+    show: showHud, cuts: [0, 1].map((r) => (cur ? cur.subarray(CUTS + r * 10, CUTS + r * 10 + 10) : new Float32Array(10))), time: tick / 60, paused, speed,
+    red: [names[0], `WINS ${score.red}`], blue: [names[1], `WINS ${score.blue}`],
+    call: !ended && callout && head < callout.until ? callout : null,
     big: notice ? "" : ended ? (result.winner ? `${result.winner} WINS` : "DRAW") : frames.length && head < 50 ? "FIGHT!" : "",
     bigColor: ended ? { red: "#ff5038", blue: "#7098ff" }[result.winner] ?? "#e8a030" : "#e8a030",
-    sub: ended ? HOW[result.reason] : "",
+    sub: ended ? (result.reason === "knockdown" && result.legs ? "CUT OFF AT THE LEGS" : HOW[result.reason]) : "",
     hintLow: touching,          // the buttons sit at the top on phones
     hint: notice || (!auto || !showHud || !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M FOR MENU"),
   });

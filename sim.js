@@ -73,7 +73,8 @@ function segSeg(p1, q1, p2, q2) {
   return [mad(p1, d1, s), mad(p2, d2, t)];
 }
 
-export const FRAME = 162;
+// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash
+export const FRAME = 194, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190;
 
 export class Fight {
   constructor(M) {
@@ -91,6 +92,7 @@ export class Fight {
     this.ground = [0, 1].flatMap((r) => M.ground.map(([b, p, rad]) => ({ b: b + r * this.NB, p: off(b, p), rad })));
     this.caps = M.capsules.map(([b, p, q, rad, dmg]) => ({ b, p: off(b, p), q: off(b, q), rad, dmg }));
     this.free = M.joints.flatMap((J, j) => [0, 1, 2].filter((k) => J.hi[k] > J.lo[k]).map((k) => [j, k]));
+    this.partOf = M.cap_part;
     this.power = [1, 1];
     this.x = []; this.q = []; this.v = []; this.w = [];
     this.reset();
@@ -111,7 +113,7 @@ export class Fight {
         this.v[i] = kick.slice(); this.w[i] = [0, 0, 0];
       }
     }
-    this.hp = [M.max_hp, M.max_hp]; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.foot = [[0, 0], [0, 0]];
+    this.cut = [0, 1].map(() => new Array(10).fill(0)); this.heads = [null, null]; this.sealed = false; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.foot = [[0, 0], [0, 0]];
     this.target = [0, 1].map(() => this.free.map(([j, k]) => M.joints[j].def[k]));
     this.power = [1, 1];
     this.t = 0;
@@ -124,22 +126,30 @@ export class Fight {
     });
   }
 
+  // 1 for each body no longer connected to the trunk
+  gone(r) {
+    const c = this.cut[r], g = new Array(10).fill(0);
+    for (const up of [2, 4, 6, 8]) { g[up] = c[up] >= 1 ? 1 : 0; g[up + 1] = g[up] || c[up + 1] >= 1 ? 1 : 0; }
+    return g;
+  }
+
   capWorld(i, r) {
     const c = this.caps[i], b = c.b + r * this.NB;
     return [add(this.x[b], qrot(this.q[b], c.p)), add(this.x[b], qrot(this.q[b], c.q))];
   }
 
-  pickPairs() {
+  pickPairs(gone) {
     const n = this.caps.length, A = [], B = [], out = [];
     for (let i = 0; i < n; i++) { A.push(this.capWorld(i, 0)); B.push(this.capWorld(i, 1)); }
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      if (gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) continue;
       const [p, q] = segSeg(...A[i], ...B[j]), d = sub(p, q);
       out.push([Math.sqrt(dot(d, d)) - this.caps[i].rad - this.caps[j].rad, i, j]);
     }
     return out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs);
   }
 
-  substep(rot, pairs, ev) {
+  substep(rot, pairs, gone, ev) {
     const { M, x, q, v, w, im } = this, H = M.h, n = x.length, up = [0, 0, 1];
     const x0 = x.slice(), q0 = q.slice(), S = [], dth = [];
     for (let i = 0; i < n; i++) {
@@ -174,7 +184,7 @@ export class Fight {
         if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }
       } else if (ab || bb) {
         const slot = ab ? i : 2 + j, s = clamp(speed - M.hit_speed, 0, 12) * Math.max(A.dmg, B.dmg);
-        if (s > ev.best[slot]) { ev.best[slot] = s; ev.pos[slot] = pa; }
+        if (s > ev.best[slot]) { ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = this.partOf[ab ? j : i]; }
       }
     }
     for (const { a, b, ra, rb, P } of hits) {
@@ -187,10 +197,11 @@ export class Fight {
     // ground contacts, also Jacobi
     const gs = [], gc = new Array(n).fill(0), ng = M.ground.length;
     this.ground.forEach((g, gi) => {
+      const rob = gi >= ng ? 1 : 0, k = gi % ng, loose = k - (ng - M.loose.length);
+      if (loose >= 0 && !gone[rob][M.loose[loose]]) return;
       const b = g.b, arm = qrot(q[b], g.p), p = add(x[b], arm), depth = g.rad - p[2];
       if (depth <= 0 || p[0] * p[0] + p[1] * p[1] >= M.arena * M.arena || p[2] <= -0.25) return;
       gc[b]++;
-      const rob = gi >= ng ? 1 : 0, k = gi % ng;
       if (k < 8) ev.foot[rob][k >> 2] = 1;
       const r = [arm[0], arm[1], arm[2] - g.rad], rn = cross(r, up);
       const ln = Math.min(depth, 8 * H) / (im[b] + dot(rn, symMul(S[b], rn)));
@@ -209,7 +220,8 @@ export class Fight {
 
     // joints, colour by colour (no body repeats inside a colour)
     for (const J of this.joints) {
-      const { a, b } = J, Sa = S[a], Sb = S[b], f = this.power[J.robot];
+      const { a, b } = J, Sa = S[a], Sb = S[b], f = this.power[J.robot] * (gone[J.robot][J.child] ? M.limp : 1), on = this.cut[J.robot][J.j + 1] < 1;
+      if (!on) continue;
       const rq = qmul(qconj(q[a]), q[b]), rq0 = qmul(qconj(q0[a]), q0[b]), rv = rotvec(rq);
       const want = rot[J.robot][J.j], tgt = [], kp = [], kd = [], tau = [];
       for (let k = 0; k < 3; k++) {
@@ -255,24 +267,50 @@ export class Fight {
       this.free.forEach(([j, k], i) => (r[j][k] = t[i]));
       return r;
     });
-    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]] };
-    const pairs = this.pickPairs();
-    for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, ev);
-    this.foot = ev.foot;
+    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], severed: [] };
+    const gone = [this.gone(0), this.gone(1)], pairs = this.pickPairs(gone);
+    for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, gone, ev);
+    this.foot = ev.foot.map((f, r) => f.map((v, k) => (gone[r][[7, 9][k]] ? 0 : v)));
     const T = M.tick, dmg = [0, 0, 0, 0];
     for (let s = 0; s < 4; s++) {
       const r = s >> 1, k = s & 1;
       if (this.cool[r][k] <= 0 && ev.best[s] > 0) {
-        dmg[s] = M.hit_damage * ev.best[s];
+        dmg[s] = ev.best[s] / M.tough[ev.part[s]];
         this.cool[r][k] = M.hit_cooldown;
       } else this.cool[r][k] = Math.max(0, this.cool[r][k] - T);
     }
-    this.hp = [Math.max(0, this.hp[0] - dmg[2] - dmg[3]), Math.max(0, this.hp[1] - dmg[0] - dmg[1])];
+    if (this.sealed) dmg.fill(0);                           // the fight is already decided
+    dmg.forEach((d, s) => {
+      const r = 1 - (s >> 1), p = ev.part[s], was = this.cut[r][p];
+      if (d <= 0) return;
+      this.cut[r][p] = Math.min(1, was + d);
+      if (was < 1 && was + d >= 1) {
+        ev.severed.push({ robot: r, part: p });
+        if (p === 0) this.dropHead(r, s >> 1);
+      }
+    });
+    this.heads.forEach((h) => h && this.moveHead(h));
     for (let r = 0; r < 2; r++) {
       const o = r * this.NB, low = this.x[o][2] < 0.5 || this.x[o + 1][2] < 0.75 || this.head(r)[2] < 0.9;
       this.down[r] = low ? this.down[r] + T : 0;
     }
-    return { dmg, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
+    return { dmg, severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
+  }
+
+  // A severed head is only for show: it tumbles, bounces and rolls, and touches nothing.
+  dropHead(r, by) {
+    const b = r * this.NB + 1, away = sub(this.x[b], this.x[by * this.NB + 1]), l = Math.hypot(away[0], away[1]) || 1;
+    this.heads[r] = { x: this.head(r), q: this.q[b].slice(), v: add(this.v[b], [away[0] / l * 1.2, away[1] / l * 1.2, 2.6]), w: [-away[1] / l * 7, away[0] / l * 7, 2] };
+  }
+  moveHead(h) {
+    const T = this.M.tick, r = 0.11;
+    h.v[2] -= this.M.grav * T;
+    h.x = mad(h.x, h.v, T); h.q = qapply(h.q, mul(h.w, T));
+    if (h.x[2] < r && h.x[2] > -0.3 && Math.hypot(h.x[0], h.x[1]) < this.M.arena) {
+      h.x[2] = r;
+      h.v = [h.v[0] * 0.93, h.v[1] * 0.93, h.v[2] < -0.6 ? -0.42 * h.v[2] : 0];
+      h.w = [-h.v[1] / r, h.v[0] / r, h.w[2] * 0.9];         // roll along the floor
+    }
   }
 
   head(r) { const b = r * this.NB + 1; return add(this.x[b], qrot(this.q[b], sub(this.M.head, this.M.com[1]))); }
@@ -288,42 +326,51 @@ export class Fight {
     const each = (fn) => { for (let b = 0; b < NB; b++) fn(b); };
     const edge = (r) => clamp(M.arena - Math.sqrt(Math.max(1e-8, X(r, 0)[0] ** 2 + X(r, 0)[1] ** 2)), -1, 2);
     const blade = (r, i, end) => this.capWorld(i, r)[end];
-    each((b) => put(loc(X(me, b))));
-    each((b) => put(vec(this.v[me * NB + b]), 0.2));
-    for (const J of M.joints) put(qvec2(qmul(qconj(Q(me, J.parent)), Q(me, J.child))));
-    for (const J of M.joints) put(qrot(qconj(Q(me, J.parent)), sub(this.w[me * NB + J.child], this.w[me * NB + J.parent])), 0.1);
+    // severed parts vanish from view
+    const gone = [this.gone(0), this.gone(1)], has = (r, b, p) => (gone[r][b] ? [0, 0, 0] : p);
+    each((b) => put(has(me, b, loc(X(me, b)))));
+    each((b) => put(has(me, b, vec(this.v[me * NB + b])), 0.2));
+    for (const J of M.joints) put(has(me, J.child, qvec2(qmul(qconj(Q(me, J.parent)), Q(me, J.child)))));
+    for (const J of M.joints) put(has(me, J.child, qrot(qconj(Q(me, J.parent)), sub(this.w[me * NB + J.child], this.w[me * NB + J.parent]))), 0.1);
     put(vec(qrot(Q(me, 0), [0, 0, 1]))); put(vec(qrot(Q(me, 1), [0, 0, 1]))); put(vec(this.w[me * NB]), 0.2);
-    put(loc(blade(me, 0, 1))); put(loc(blade(me, 1, 1)));
-    each((b) => put(loc(X(you, b)), 1, 6));
-    each((b) => put(vec(this.v[you * NB + b]), 0.2));
-    put(loc(blade(you, 0, 0)), 1, 6); put(loc(blade(you, 1, 0)), 1, 6);
-    put(loc(blade(you, 0, 1)), 1, 6); put(loc(blade(you, 1, 1)), 1, 6);
+    put(has(me, 3, loc(blade(me, 0, 1)))); put(has(me, 5, loc(blade(me, 1, 1))));
+    each((b) => put(has(you, b, loc(X(you, b))), 1, 6));
+    each((b) => put(has(you, b, vec(this.v[you * NB + b])), 0.2));
+    for (const end of [0, 1]) for (const i of [0, 1]) put(has(you, [3, 5][i], loc(blade(you, i, end))), 1, 6);
     put(loc(this.head(you)), 1, 6); put(vec(forward(you)));
     const cen = vec(mul(org, -1));
-    o.push(cen[0] / M.arena, cen[1] / M.arena, edge(me), this.hp[me] / M.max_hp, this.hp[you] / M.max_hp);
+    o.push(cen[0] / M.arena, cen[1] / M.arena, edge(me));
     put(this.cool[me], 2); put(this.cool[you], 2); put(this.foot[me]); put(this.foot[you]);
     put(this.target[me]);
     const d = loc(X(you, 0));
     o.push(X(me, 0)[2], Math.sqrt(clamp(dot(d, d), 1e-8, 36)), X(you, 0)[2], edge(you));
+    put(this.cut[me]); put(this.cut[you]); put(gone[me].slice(2)); put(gone[you].slice(2));
     return Float32Array.from(o, (e) => clamp(e, -10, 10));
   }
 
   // Who has lost and why, using the same rules as training.
   judge(maxSeconds, downLimit) {
-    const hp = this.hp.map((h) => h <= 0), ring = [0, 1].map((r) => this.x[r * this.NB][2] < -0.6);
+    const gone = [this.gone(0), this.gone(1)];
+    const head = this.cut.map((c) => c[0] >= 1), half = this.cut.map((c) => c[1] >= 1), arms = gone.map((g) => g[3] && g[5]);
+    const ring = [0, 1].map((r) => this.x[r * this.NB][2] < -0.6);
     const down = this.down.map((d, r) => d > downLimit && !ring[r]);
-    const lost = [0, 1].map((r) => hp[r] || ring[r] || down[r]), any = (a) => a[0] || a[1];
+    const lost = [0, 1].map((r) => head[r] || half[r] || arms[r] || ring[r] || down[r]), any = (a) => a[0] || a[1];
     if (!any(lost)) return this.t >= maxSeconds ? { lost, winner: null, reason: "timeout" } : null;
-    return { lost, winner: lost[0] && lost[1] ? null : lost[0] ? "blue" : "red", reason: any(hp) ? "blades" : any(ring) ? "ringout" : "knockdown" };
+    return { lost, winner: lost[0] && lost[1] ? null : lost[0] ? "blue" : "red", legs: lost.some((l, r) => l && (gone[r][7] || gone[r][9])),
+      reason: any(head) ? "beheaded" : any(half) ? "halved" : any(arms) ? "disarmed" : any(ring) ? "ringout" : "knockdown" };
   }
 
-  // Snapshot for playback: poses, hp, hits, blade clash.
+  // Snapshot for playback.
   frame(ev) {
     const f = new Float32Array(FRAME);
     this.x.forEach((p, i) => { f.set(p, i * 7); f.set(this.q[i], i * 7 + 3); });
-    f.set(this.hp, 140);
-    ev.dmg.forEach((d, s) => f.set([d, ...ev.pos[s]], 142 + s * 4));
-    f.set([ev.clash, ...ev.clashPos], 158);
+    for (const r of [0, 1]) {
+      const h = this.heads[r];
+      f.set(h ? h.x : this.head(r), HEADS + r * 7); f.set(h ? h.q : this.q[r * this.NB + 1], HEADS + r * 7 + 3);
+      f.set(this.cut[r], CUTS + r * 10);
+    }
+    ev.dmg.forEach((d, s) => f.set([d, ...ev.pos[s]], HITS + s * 4));
+    f.set([ev.clash, ...ev.clashPos], CLASH);
     return f;
   }
 }
