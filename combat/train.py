@@ -144,12 +144,9 @@ def main():
     learn = torch.ones(N, 2, device=dev)
 
     def draw_opponents():
-        picks = []
-        for g in range(G):
-            # half recent ones; the rest spread evenly over all of history, though few old ones are kept
-            when = random.uniform(0, number(pool[-1]))
-            f = random.choice(pool[-4:]) if random.random() < 0.5 else min(pool, key=lambda p: abs(number(p) - when))
-            picks.append((torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2))
+        # every saved generation is as likely as any other, from the untrained first to the newest
+        who = random.sample(pool, G) if len(pool) >= G else random.choices(pool, k=G)
+        picks = [(torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2) for g, f in enumerate(who)]
         return stack_fighters(picks, dev)
 
     pack = (lambda t: t.transpose(0, 1)) if P == 2 else (lambda t: t.transpose(0, 1).flatten(0, 1).unsqueeze(0))
