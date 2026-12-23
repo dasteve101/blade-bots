@@ -128,28 +128,31 @@ check("a kick counts, once, for the kicker, and shoves", 0.9 <= n <= 1.1 and oth
       f"{n:.2f} kicks, opponent moved {push:.2f} m against {still:.2f} m without")
 
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all
-def poke(sideways, part):
+def poke(sideways, part, speed=5.0):
     s.reset(all_, noise=0.0)
     hand, tip = (t[:, 0, 0] for t in s.blades())
     way = (tip - hand) / (tip - hand).norm(dim=-1, keepdim=True)
     side = torch.linalg.cross(way, torch.tensor([0., 0., 1.], device=dev).expand_as(way))
     side = side / side.norm(dim=-1, keepdim=True)
     go = side if sideways else way
-    s.x[:, NB:] += (tip + go * 0.22 - s.x[:, NB + part])[:, None]
-    s.v[:, :NB] = 5.0 * go[:, None]
+    s.x[:, NB:] += (tip + go * 0.22 - (s.head()[:, 1] if part == "head" else s.x[:, NB + part]))[:, None]
+    s.v[:, :NB] = speed * go[:, None]
     cut, stabs = 0, 0
     for _ in range(6):
         ev = s.tick(s.adef.expand(64, 2, ACT))
         cut, stabs = cut + ev["dmg"][:, 0, 0], stabs + ev["stab"][:, 0, 0]   # the poking blade only
     return cut.mean().item(), stabs.mean().item()
 (deep, n), (edge, none) = poke(False, 1), poke(True, 1)
-check("a stab runs deep where an edge at the same speed does not", n >= 0.9 and none == 0 and deep > 3 * edge and deep < 0.2,
+check("a stab runs deep where an edge at the same speed does not", n >= 0.9 and none == 0 and deep > 3 * edge and deep < 0.6,
       f"trunk cut {deep:.3f} by the point ({n:.2f} stabs) against {edge:.3f} edge on")
 
+(head, n1), (trunk, n2) = poke(False, "head", 7.5), poke(False, 1, 7.5)
+check("one full stab takes the head, two go through the trunk", head >= 1 and 0.5 <= trunk < 1 and n1 == n2 == 1,
+      f"head cut {head:.2f}, trunk cut {trunk:.2f} by one stab each")
+
 # 10. a stab shoves the victim back, and the push is equal and opposite
-from combat import sim as S
 def shove(strength):
-    old, S.STAB_SHOVE = S.STAB_SHOVE, strength
+    old, s.stab_shove = s.stab_shove, s.stab_shove * strength
     torch.manual_seed(5)                                    # same headings both times
     s.reset(all_, noise=0.0)
     hand, tip = (t[:, 0, 0] for t in s.blades())
@@ -159,9 +162,9 @@ def shove(strength):
     m = torch.tensor(MASS, device=dev).view(1, 1, NB, 1)
     s.tick(s.adef.expand(64, 2, ACT))
     p = (m * s.v.view(64, 2, NB, 3)).sum(2)
-    S.STAB_SHOVE = old
+    s.stab_shove = old
     return (p * way[:, None]).sum(-1).mean(0), p.sum(1).mean(0)
-(p1, tot1), (p0, tot0) = shove(S.STAB_SHOVE), shove(0.0)
+(p1, tot1), (p0, tot0) = shove(1.0), shove(0.0)
 speed = (p1 - p0)[1].item() / sum(MASS)
 check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.2 and (tot1 - tot0).abs().max() < 0.05,
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")

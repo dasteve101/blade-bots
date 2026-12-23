@@ -32,8 +32,9 @@ HIT_SPEED = 3.5     # m/s below which a blade does nothing
 # A stab lands within STAB_TIP of the point, moving mostly along the blade. It cuts
 # from a lower speed, and deepest in the head and trunk; slashes are best for limbs.
 STAB_SPEED, STAB_TIP, STAB_LINE = 2.0, 0.15, 0.7
-STAB_LIMB, STAB_CORE = (2., 12.), (4., 16.)     # cut per m/s above STAB_SPEED, and most per hit
-STAB_SHOVE = 5.0    # push in N s per unit of cut, on the struck body and back on the attacker
+# Cut per m/s above STAB_SPEED, most per hit, and shove in N s per unit of cut. At full
+# strength (6 m/s) one stab takes the head and two go through the trunk.
+STAB_LIMB, STAB_CORE = (2., 12., 5.), (9., 36., 20 / 9)
 HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
 KICK_SPEED = 1.5    # m/s at which a shin or foot must drive into the other robot to count as a kick
 KICK_COOLDOWN = 1.0 # seconds before the next kick counts
@@ -312,6 +313,7 @@ class Sim:
         core = self.cpart <= 1
         self.stab_gain = torch.where(core, STAB_CORE[0], STAB_LIMB[0])
         self.stab_most = torch.where(core, STAB_CORE[1], STAB_LIMB[1])
+        self.stab_shove = torch.where(core, STAB_CORE[2], STAB_LIMB[2])
         # what can kick (shins and feet), and what can be kicked (anything but those and blades)
         self.kicker = torch.tensor([b in (7, 9) for b in cb], device=device)
         self.kickable = ~self.kicker & (torch.arange(NC, device=device) > 1)
@@ -531,7 +533,7 @@ class Sim:
         point = (off.square().sum(-1) < STAB_TIP ** 2) & (along > STAB_LINE * speed)
         vic = torch.where(a_blade, ib, ia)
         stab = torch.where(point, torch.minimum((along - STAB_SPEED).clamp_min(0) * self.stab_gain[vic], self.stab_most[vic]), 0.0)
-        score = torch.where(slot, (torch.maximum(slash, stab) * mult).unsqueeze(1), 0.0)
+        score = torch.where(slot, torch.maximum(slash * mult, stab).unsqueeze(1), 0.0)
         s, k = score.max(-1)
         newp = take(pa, k)
         bestp = torch.where((s > best).unsqueeze(-1), newp, bestp)
@@ -662,7 +664,7 @@ class Sim:
 
         # a stab shoves its victim along the blade, and the attacker equally the other way
         body = self.cbody[bestc].view(n, 2, 2)
-        shove = STAB_SHOVE * best * bests.view(n, 2, 2) * (dmg > 0) * (self.mass[body] / MASS[1]).clamp(max=1)
+        shove = self.stab_shove[bestc].view(n, 2, 2) * best * bests.view(n, 2, 2) * (dmg > 0) * (self.mass[body] / MASS[1]).clamp(max=1)
         hand, tip = self.blades()
         push = (shove / BLADE_LEN).unsqueeze(-1) * (tip - hand)                     # (n, attacker, blade, 3)
         far = body + NB * torch.tensor([1, 0], device=self.device).view(1, 2, 1)

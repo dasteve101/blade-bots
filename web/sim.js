@@ -205,7 +205,7 @@ export class Fight {
         const [blade, body, at] = ab ? [A, a, pa] : [B, b, pb], ax = sub(blade.q, blade.p), dir = qrot(q[body], mul(ax, 1 / Math.sqrt(dot(ax, ax))));
         const along = dot(rel, dir) * (ab ? 1 : -1), miss = sub(sub(at, x[body]), qrot(q[body], blade.q)), [gain, most] = part <= 1 ? M.stab.core : M.stab.limb;
         const stab = dot(miss, miss) < M.stab.tip ** 2 && along > M.stab.line * speed ? Math.min(Math.max(0, along - M.stab.speed) * gain, most) : 0;
-        const s = Math.max(slash, stab) * Math.max(A.dmg, B.dmg);
+        const s = Math.max(slash * Math.max(A.dmg, B.dmg), stab);
         if (s > ev.best[slot]) { ev.stab[slot] = +(stab > slash); ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = part; ev.body[slot] = ab ? b : a; }
       }
     }
@@ -306,7 +306,7 @@ export class Fight {
     dmg.forEach((d, s) => {
       if (d <= 0 || !ev.stab[s]) return;
       const c = this.caps[s & 1], arm = c.b + (s >> 1) * this.NB, far = ev.body[s], near = (s >> 1) * this.NB + 1, m = (b) => M.mass[b % this.NB];
-      const ax = qrot(this.q[arm], sub(c.q, c.p)), push = mul(ax, (M.stab.shove * ev.best[s] * Math.min(1, m(far) / M.mass[1])) / Math.sqrt(dot(ax, ax)));
+      const ax = qrot(this.q[arm], sub(c.q, c.p)), push = mul(ax, ((ev.part[s] <= 1 ? M.stab.core : M.stab.limb)[2] * ev.best[s] * Math.min(1, m(far) / M.mass[1])) / Math.sqrt(dot(ax, ax)));
       this.v[far] = mad(this.v[far], push, 1 / m(far));
       this.v[near] = mad(this.v[near], push, -1 / m(near));
     });
