@@ -353,12 +353,14 @@ check("tilted starts lean by up to the limit and touch the floor", lean[:, 1].ma
       and low.abs().max() < 1e-3 and t.joint_error().max() < 1e-3, f"mean {lean[:, 1].mean():.2f} rad, most {lean[:, 1].max():.2f}, feet within {1000 * low.abs().max():.1f} mm of the floor")
 check("steady robots start straight and whole", lean[:, 0].max() < 0.01 and t.cut[:, 0].max() == 0 and t.cut[:, 1].max() == 1, f"lean {lean[:, 0].max():.3f} rad")
 
-# and in one-legged fights both have lost exactly one whole leg, either one
+# and in one-legged fights both have lost one leg, left or right, at the hip or the knee
 t.one_leg, t.steady[:] = 1.0, False
 t.reset(torch.ones(512, dtype=torch.bool, device=dev))
 gone = t.gone()
-check("one-legged fights: both miss one whole leg, left or right, and nothing else", (gone.sum(-1) == 2).all() and (gone[..., [6, 8]].sum(-1) == 1).all()
-      and (gone[..., 6] == gone[..., 7]).all() and 0.4 < gone[..., 6].float().mean() < 0.6, f"left leg gone in {gone[..., 6].float().mean():.0%}")
+hip, knee = gone[..., [6, 8]], gone[..., [7, 9]]
+check("one-legged fights: both miss one leg, from the hip or the knee, and nothing else", (knee.sum(-1) == 1).all() and (hip <= knee).all()
+      and (gone.sum(-1) == 1 + hip.sum(-1)).all() and 0.4 < hip.sum(-1).mean() < 0.6 and 0.4 < knee[..., 0].mean() < 0.6,
+      f"at the hip in {hip.sum(-1).mean():.0%}, left in {knee[..., 0].mean():.0%}")
 
 # 18. the scripted croucher stays low, on its feet and in place, and its blades keep moving fast enough to cut
 e = FightEnv(48, dev, compile=False, noise=0.9)
