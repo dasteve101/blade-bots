@@ -210,7 +210,7 @@ const locked = () => document.pointerLockElement === $("view");
 let touching = matchMedia("(hover: none) and (pointer: coarse)").matches;
 $("view").addEventListener("click", () => {
   wakeAudio();
-  if ($("menu").hidden && !touching) $("view").requestPointerLock()?.catch?.(() => {});
+  if ($("menu").hidden && $("info").hidden && !touching) $("view").requestPointerLock()?.catch?.(() => {});
 });
 document.addEventListener("pointerlockchange", () => { if (locked()) takeControl(); else keys.clear(); });
 function takeControl() {
@@ -263,7 +263,7 @@ $("view").addEventListener("wheel", (e) => { if (auto) { setZoom(zoom * Math.exp
 const MOVE = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyC"];
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
-  if (MOVE.includes(e.code) && $("menu").hidden) { takeControl(); e.preventDefault(); }
+  if (MOVE.includes(e.code) && $("menu").hidden && $("info").hidden) { takeControl(); e.preventDefault(); }
   keys.add(e.code);
   if (e.repeat) return;
   wakeAudio();
@@ -275,6 +275,7 @@ addEventListener("keydown", (e) => {
     case "KeyH": showHud = !showHud; break;
     case "KeyK": sound = !sound; if (!sound) hush(); break;
     case "KeyM": toggleMenu(); break;
+    case "KeyI": toggleInfo(); break;
   }
 });
 function togglePause() { paused = !paused; $("tPause").textContent = paused ? "Play" : "Pause"; }
@@ -285,6 +286,7 @@ function cycleSpeed() {
 for (const [id, act] of [["tMenu", () => toggleMenu()], ["tNew", newFight], ["tPause", togglePause], ["tSlow", cycleSpeed]])
   $(id).onclick = (e) => { wakeAudio(); act(); e.currentTarget.blur(); };
 $("close").onclick = () => toggleMenu();
+$("about").onclick = $("infoClose").onclick = (e) => { e.currentTarget.blur(); toggleInfo(); };
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("blur", () => keys.clear());
 
@@ -338,7 +340,13 @@ $("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "l
 for (const k of ["red", "blue"]) $(k).onchange = () => { pick[k] = $(k).value; $(k).blur(); score.red = score.blue = 0; newFight(); };
 $("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
 $("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
+function toggleInfo() {
+  $("menu").hidden = true;
+  $("info").hidden = !$("info").hidden;
+  if (!$("info").hidden) { document.exitPointerLock?.(); keys.clear(); }
+}
 function toggleMenu() {
+  $("info").hidden = true;
   $("menu").hidden = !$("menu").hidden;
   if (!$("menu").hidden) { document.exitPointerLock(); keys.clear(); loadState(); }
 }
@@ -418,7 +426,7 @@ function loop(now) {
     bigColor: ended ? { red: "#ff5038", blue: "#7098ff" }[result.winner] ?? "#e8a030" : "#e8a030",
     sub: ended ? (result.reason === "knockdown" && result.legs ? "CUT OFF AT THE LEGS" : HOW[result.reason]) : "",
     hintLow: touching,          // the buttons sit at the top on phones
-    hint: notice || (!showHud ? "" : !auto ? "O - BACK TO CHASE VIEW" : !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M FOR MENU"),
+    hint: notice || (!showHud ? "" : !auto ? "O - BACK TO CHASE VIEW" : !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M MENU - I INFO"),
   });
 }
 await loadState();

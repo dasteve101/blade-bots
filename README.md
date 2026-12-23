@@ -29,7 +29,7 @@ You can train and watch at the same time. Each new fight loads the newest brain.
 
 Click to capture the mouse, then fly with WASD, Space/C for up/down, Shift for
 speed. N new fight, P pause, F slow motion, O back to the chase view, H HUD,
-K sound and announcer, M menu. The mouse wheel zooms the chase view. In the menu you can pit
+K sound and announcer, I about the robots, M menu. The mouse wheel zooms the chase view. In the menu you can pit
 any generation against any other, or against the croucher: a scripted opponent that
 squats, stays put and slashes diagonally, so that high slashes miss it.
 
