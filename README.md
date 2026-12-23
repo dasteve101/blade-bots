@@ -44,7 +44,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   to stay on its feet.
 - You lose when you are beheaded, cut in half, left with no arms, off the edge,
   or down on the floor for 4 seconds. About a third of training fights are on
-  smaller discs, and winning over the edge pays double, so that they learn to push. In training many robots start tilted or
+  smaller discs, and going over the edge costs most, so that they learn to push. In training many robots start tilted or
   lying down, so that they learn to get up.
 
 ## How it works

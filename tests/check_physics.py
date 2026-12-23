@@ -170,7 +170,7 @@ check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.2 and
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
 
 # 11. small training discs: starts fit on them, the edge is seen, and standing past it means falling
-from combat.env import FightEnv, RING_WIN, WIN
+from combat.env import FightEnv, LOSS, RING, WIN
 from combat import sim as S
 e = FightEnv(512, dev, compile=False)
 t = e.sim
@@ -202,13 +202,15 @@ def prize(how):
     e.t[:] = 1
     if how == "edge":
         e.sim.x[:, NB:, 2] -= 3
+        e.sim.x[:, NB:, :2] *= 20 / e.sim.x[:, NB:NB + 1, :2].norm(dim=-1, keepdim=True)
     if how == "cut":
         e.sim.cut[:, 1, 0] = 1
     r, _, info = e.step(torch.zeros(64, 2, 2 * ACT, device=dev))
-    return r[:, 0].mean().item(), info["won"][:, 0].float().mean().item(), info["reason"].float().mean().item()
+    return r.mean(0), info["won"][:, 0].float().mean().item(), info["reason"].float().mean().item()
 edge, cut, none = prize("edge"), prize("cut"), prize("none")
-check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and abs(edge[0] - none[0] - RING_WIN) < 0.5 and abs(cut[0] - none[0] - WIN) < 0.5,
-      f"edge {edge[0] - none[0]:.2f}, cutting {cut[0] - none[0]:.2f}")
+check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and (edge[0] - none[0] - torch.tensor([RING, -RING], device=dev)).abs().max() < 0.5
+      and (cut[0] - none[0] - torch.tensor([WIN, -LOSS], device=dev)).abs().max() < 0.5,
+      f"winner and loser: edge {[round(k, 2) for k in (edge[0] - none[0]).tolist()]}, cutting {[round(k, 2) for k in (cut[0] - none[0]).tolist()]}")
 f = Sim(64, dev, compile=False)
 f.practice = f.odd_start = 0.0
 f.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)

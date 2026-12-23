@@ -20,7 +20,8 @@ def to_frame(yaw_c, yaw_s, v):
 AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the fight
 
 WIN = 10.0                                                  # for winning by cutting
-RING_WIN = 24.0                                             # for putting the other robot over the edge: twice a win and the cuts it takes
+LOSS = 4.0                                                  # cost of losing, except over the edge
+RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -141,6 +142,8 @@ class FightEnv:
         tall = self.height()
         rise, self.tall = tall - self.tall, tall
         X, Q, V, W = s.robots()
+        # height counts only over the disc: going off it has its own price
+        rise = rise * (X[:, :, 0, :2].square().sum(-1) < s.arena[:, None] ** 2)
         ez = torch.zeros_like(X[:, :, 0]) + X.new_tensor([0., 0., 1.])
         ex = torch.zeros_like(X[:, :, 0]) + X.new_tensor([1., 0., 0.])
         up = qrot(Q[:, :, 1], ez)[..., 2]
@@ -182,9 +185,9 @@ class FightEnv:
                   + 0.3 * stabs                               # and to try the point of the blade
                   + gain - gain.flip(1)
                   - 0.05 * buried * ready
-                  - 4.0 * lost.float()
+                  - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
-                  + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING_WIN, WIN / 2 * (1 + maimed.flip(1))))
+                  + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
                   - 5.0 * timeout.float()[:, None])
         # after the win: stand upright and calm
         calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.02 * floor - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
