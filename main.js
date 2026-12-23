@@ -254,7 +254,10 @@ addEventListener("keydown", (e) => {
   }
 });
 function togglePause() { paused = !paused; $("tPause").textContent = paused ? "Play" : "Pause"; }
-function cycleSpeed() { speed = speed === 1 ? 0.35 : speed === 0.35 ? 0.1 : 1; }
+function cycleSpeed() {
+  speed = speed === 1 ? 0.35 : speed === 0.35 ? 0.1 : 1;
+  $("tSlow").textContent = speed === 1 ? "Slow" : speed === 0.35 ? "Slower" : "Normal";   // what the next press does
+}
 for (const [id, act] of [["tMenu", () => toggleMenu()], ["tNew", newFight], ["tPause", togglePause], ["tSlow", cycleSpeed]])
   $(id).onclick = (e) => { wakeAudio(); act(); e.currentTarget.blur(); };
 $("close").onclick = () => toggleMenu();
