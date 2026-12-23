@@ -151,6 +151,24 @@ check("a stab runs deep where an edge at the same speed does not", n >= 0.9 and 
 check("one full stab takes the head, two go through the trunk", head >= 1 and 0.5 <= trunk < 1 and n1 == n2 == 1,
       f"head cut {head:.2f}, trunk cut {trunk:.2f} by one stab each")
 
+# the same blow cuts deeper with the body behind it: blade at one speed, with the chest standing still or going along
+def blow(body, sideways):
+    s.reset(all_, noise=0.0)
+    hand, tip = (t[:, 0, 0] for t in s.blades())
+    way = (tip - hand) / (tip - hand).norm(dim=-1, keepdim=True)
+    side = torch.linalg.cross(way, torch.tensor([0., 0., 1.], device=dev).expand_as(way))
+    go = side / side.norm(dim=-1, keepdim=True) if sideways else way
+    s.x[:, NB:] += (tip + go * 0.2 - s.x[:, NB + 1])[:, None]
+    s.v[:, :NB] = body * go[:, None]
+    s.v[:, 3] = 5.0 * go
+    cut = 0
+    for _ in range(2):
+        cut = cut + s.tick(s.adef.expand(64, 2, ACT))["cuts"][:, 1].sum(-1)      # everything it did to the other robot
+    return cut.mean().item()
+flick, lunge, wide, turn = blow(0., False), blow(3., False), blow(0., True), blow(3., True)
+check("a blow cuts deeper with the body behind it", lunge > 1.5 * flick > 0 and turn > 1.5 * wide > 0,
+      f"stab {flick:.3f} by the arm alone, {lunge:.3f} with a lunge; slash {wide:.3f} and {turn:.3f}")
+
 # 10. a stab shoves the victim back, and the push is equal and opposite
 def shove(strength):
     old, s.stab_shove = s.stab_shove, s.stab_shove * strength
@@ -167,7 +185,7 @@ def shove(strength):
     return (p * way[:, None]).sum(-1).mean(0), p.sum(1).mean(0)
 (p1, tot1), (p0, tot0) = shove(1.0), shove(0.0)
 speed = (p1 - p0)[1].item() / sum(MASS)
-check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.2 and (tot1 - tot0).abs().max() < 0.05,
+check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.4 and (tot1 - tot0).abs().max() < 0.05,
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
 
 # 11. small training discs: starts fit on them, the edge is seen, and standing past it means falling

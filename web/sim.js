@@ -238,11 +238,14 @@ export class Fight {
       if (ab && bb) {
         if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }
       } else if (ab || bb) {
-        const slot = ab ? i : 2 + j, slash = clamp(speed - M.hit_speed, 0, 12), part = this.partOf[ab ? j : i];
+        // weight behind the blow: how fast the attacker's chest carries the blade along its path
+        const chest = ab ? 1 : this.NB + 1, push = dot(add(v[chest], cross(w[chest], sub(ab ? pa : pb, x0[chest]))), rel) * (ab ? 1 : -1) / Math.max(1e-6, speed);
+        const weight = Math.min(M.weight[2], M.weight[0] + M.weight[1] * Math.max(0, push));
+        const slot = ab ? i : 2 + j, slash = clamp(speed - M.hit_speed, 0, 12) * weight, part = this.partOf[ab ? j : i];
         // a stab: near the point, moving mostly along the blade
         const [blade, body, at] = ab ? [A, a, pa] : [B, b, pb], ax = sub(blade.q, blade.p), dir = qrot(q[body], mul(ax, 1 / Math.sqrt(dot(ax, ax))));
         const along = dot(rel, dir) * (ab ? 1 : -1), miss = sub(sub(at, x[body]), qrot(q[body], blade.q)), [gain, most] = part <= 1 ? M.stab.core : M.stab.limb;
-        const stab = dot(miss, miss) < M.stab.tip ** 2 && along > M.stab.line * speed ? Math.min(Math.max(0, along - M.stab.speed) * gain, most) : 0;
+        const stab = dot(miss, miss) < M.stab.tip ** 2 && along > M.stab.line * speed ? Math.min(Math.max(0, along - M.stab.speed) * gain * weight, most) : 0;
         const s = Math.max(slash * Math.max(A.dmg, B.dmg), stab);
         if (s > ev.best[slot]) { ev.stab[slot] = +(stab > slash); ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = part; ev.body[slot] = ab ? b : a; }
       }

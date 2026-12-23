@@ -39,6 +39,9 @@ STAB_SPEED, STAB_TIP, STAB_LINE = 2.0, 0.15, 0.7
 # Cut per m/s above STAB_SPEED, most per hit, and shove in N s per unit of cut. At full
 # strength (6 m/s) one stab takes the head and two go through the trunk.
 STAB_LIMB, STAB_CORE = (2., 12., 5.), (9., 36., 20 / 9)
+# Weight behind a blow: how fast the attacker's chest, turning and moving, carries the blade along its path.
+# A flick of the arm cuts WEIGHT[0] times as deep; each m/s from the body adds WEIGHT[1], up to WEIGHT[2] times.
+WEIGHT = (.7, 1 / 3, 2.)
 HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
 KICK_SPEED = 1.5    # m/s at which a shin or foot must drive into the other robot to count as a kick
 KICK_COOLDOWN = 1.0 # seconds before the next kick counts
@@ -608,13 +611,17 @@ class Sim:
         slot = torch.stack((h & ~b_blade & (ia == 0), h & ~b_blade & (ia == 1),
                             h & ~a_blade & (ib == 0), h & ~a_blade & (ib == 1)), 1)
         mult = torch.maximum(self.cdmg[ia], self.cdmg[ib])
-        slash = (speed - HIT_SPEED).clamp(0, 12)
+        chest = torch.where(a_blade, 1, NB + 1)
+        body = take(v, chest) + cross(take(w, chest), torch.where(a_blade.unsqueeze(-1), pa, pb) - take(x0, chest))
+        path = torch.where(a_blade.unsqueeze(-1), rel, -rel) / speed.unsqueeze(-1)
+        weight = (WEIGHT[0] + WEIGHT[1] * dot(body, path).squeeze(-1).clamp_min(0)).clamp(max=WEIGHT[2])
+        slash = (speed - HIT_SPEED).clamp(0, 12) * weight
         da, db = qrot(Qa, loc(self.cdir, ia)), qrot(Qb, loc(self.cdir, ib))
         along = torch.where(a_blade, dot(rel, da).squeeze(-1), -dot(rel, db).squeeze(-1))
         off = torch.where(a_blade.unsqueeze(-1), pa - Xa - qrot(Qa, loc(self.cb, ia)), pb - Xb - qrot(Qb, loc(self.cb, ib)))
         point = (off.square().sum(-1) < STAB_TIP ** 2) & (along > STAB_LINE * speed)
         vic = torch.where(a_blade, ib, ia)
-        stab = torch.where(point, torch.minimum((along - STAB_SPEED).clamp_min(0) * self.stab_gain[vic], self.stab_most[vic]), 0.0)
+        stab = torch.where(point, torch.minimum((along - STAB_SPEED).clamp_min(0) * self.stab_gain[vic] * weight, self.stab_most[vic]), 0.0)
         score = torch.where(slot, torch.maximum(slash * mult, stab).unsqueeze(1), 0.0)
         s, k = score.max(-1)
         newp = take(pa, k)
