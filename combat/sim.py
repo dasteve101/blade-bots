@@ -30,6 +30,8 @@ KPAIRS = 8          # robot-vs-robot contacts tracked per env
 SMOOTH = 0.35        # joint targets ease toward the command, so jitter is no weapon
 HIT_SPEED = 3.5     # m/s below which a blade does nothing
 HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
+KICK_SPEED = 1.5    # m/s at which a shin or foot must drive into the other robot to count as a kick
+KICK_COOLDOWN = 1.0 # seconds before the next kick counts
 
 # There is no health. Every part takes cuts until it comes off. TOUGH is the total
 # (m/s above HIT_SPEED) a part survives. Part 0 is the head and part 1 the trunk;
@@ -74,10 +76,10 @@ _J = [
 COLORS = [[1, 5], [3, 7], [0, 2, 4, 6, 8]]   # no body appears twice in a colour
 
 
-def _foot(x, y, side):
+def _foot(x, y, side, lift=0.0):
     """Foot corner in the rest pose (foot is pitched toes-up relative to the shin)."""
     ax, az = 0.0, 0.08
-    dx, dz = x, -0.08
+    dx, dz = x, lift - 0.08
     c, s = math.cos(-FOOT_PITCH), math.sin(-FOOT_PITCH)
     return [ax + c * dx + s * dz, side * .11 + y, az - s * dx + c * dz]
 
@@ -119,6 +121,8 @@ for side, bu, bf, bt, bs in ((1, 2, 3, 6, 7), (-1, 4, 5, 8, 9)):
               (bf, [0, side * .24, 1.16], [0, side * .24, .89], .05, 1.0),
               (bt, [0, side * .11, .90], [0, side * .11, .54], .08, 1.0),
               (bs, [0, side * .11, .50], [0, side * .11, .10], .06, 1.0)]
+for side, bs in ((1, 7), (-1, 9)):                  # solid feet, heel to toe
+    _CAPS.append((bs, _foot(-.05, 0, side, .05), _foot(.15, 0, side, .05), .05, 1.0))
 NC = len(_CAPS)
 HEAD_CAP = 4
 CAP_PART = [0 if i == HEAD_CAP else max(1, c[0]) for i, c in enumerate(_CAPS)]
@@ -297,6 +301,9 @@ class Sim:
         self.crad = T([c[3] for c in _CAPS])
         self.cdmg = T([c[4] for c in _CAPS])
         self.cpart = L(CAP_PART)
+        # what can kick (shins and feet), and what can be kicked (anything but those and blades)
+        self.kicker = torch.tensor([b in (7, 9) for b in cb], device=device)
+        self.kickable = ~self.kicker & (torch.arange(NC, device=device) > 1)
         self.loose = L(_LOOSE)
         self.tough = T(TOUGH)
         self.tip_loc = self.cb[:, :2]
@@ -311,6 +318,7 @@ class Sim:
         self.x, self.q, self.v, self.w = z(20, 3), z(20, 4), z(20, 3), z(20, 3)
         self.q[..., 0] = 1
         self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
+        self.kick_cool = z(2)
         self.foot = z(2, 2)
         # get-up practice: which robots started part way through a move, and how far down
         # the list of moments, from nearly up to flat on the floor, starts are drawn
@@ -404,6 +412,7 @@ class Sim:
         self.target = torch.where(m, torch.where(odd[..., None], self.odd_t[pick], self.adef), self.target)
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
+        self.kick_cool = torch.where(m, 0.0, self.kick_cool)
         self.beaten = self.beaten & ~m
         self.sealed = self.sealed & ~mask
         # In training some robots start already maimed, to learn to cope with it.
@@ -447,7 +456,7 @@ class Sim:
         dist = dist + 100 * (1 - capon[:, 0, :, None] * capon[:, 1, None])
         return dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices
 
-    def _substep(self, x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, clash, clashp):
+    def _substep(self, x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, clash, clashp, kick):
         """att, motor (n,18,1): joint attached, motor strength. gon, pon: usable contacts."""
         n = x.shape[0]
         # integrate
@@ -515,6 +524,11 @@ class Sim:
         clashp = torch.where(cs > clash, take(pa, ck).squeeze(1), clashp)
         clash = torch.maximum(clash, cs)
 
+        # kicks: how fast the kicker's own leg drives into the other robot
+        red = torch.where(h & self.kicker[ia] & self.kickable[ib], -dot(va, nrm).squeeze(-1), 0.0).amax(-1)
+        blue = torch.where(h & self.kicker[ib] & self.kickable[ia], dot(vb, nrm).squeeze(-1), 0.0).amax(-1)
+        kick = torch.maximum(kick, torch.stack((red, blue), -1))
+
         # ground contacts
         gx, gq = x[:, self.gbody], q[:, self.gbody]
         r = qrot(gq, self.gloc.expand(n, -1, -1))
@@ -581,7 +595,7 @@ class Sim:
 
         v = ((x - x0) / H).clamp(-25, 25) * 0.9998
         w = (qvec2(qmul(q, qconj(q0))) / H).clamp(-45, 45) * 0.9995
-        return x, q, v, w, best, bestp, bestc, clash, clashp, foot
+        return x, q, v, w, best, bestp, bestc, clash, clashp, kick, foot
 
     def tick(self, target):
         """Advance 1/60 s with joint targets (n,2,19). Returns per-tick events."""
@@ -607,10 +621,10 @@ class Sim:
         bestp = torch.zeros(n, 4, 3, device=self.device)
         bestc = torch.zeros(n, 4, dtype=torch.long, device=self.device)
         clash, clashp = torch.zeros(n, 1, device=self.device), torch.zeros(n, 3, device=self.device)
-        foot = 0
+        foot, kick = 0, torch.zeros(n, 2, device=self.device)
         for _ in range(SUBSTEPS):
-            x, q, v, w, best, bestp, bestc, clash, clashp, f = self._sub(
-                x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, clash, clashp)
+            x, q, v, w, best, bestp, bestc, clash, clashp, kick, f = self._sub(
+                x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, clash, clashp, kick)
             foot = foot + f
         self.x, self.q, self.v, self.w = x, q, v, w
         self.foot = (foot > 0).float() * (1 - gone[..., [7, 9]])
@@ -621,6 +635,9 @@ class Sim:
         dmg = torch.where(live, best / self.tough[part], 0.0)   # by attacker, by blade
         self.cool = torch.where(live, HIT_COOLDOWN, (self.cool - TICK).clamp_min(0))
         dmg = torch.where(self.sealed[:, None, None], 0.0, dmg)
+        # speed of a fresh kick by a robot on its feet, else 0
+        kick = torch.where((kick > KICK_SPEED) & (self.kick_cool <= 0) & (self.down == 0) & ~self.beaten & ~self.sealed[:, None], kick, 0.0)
+        self.kick_cool = torch.where(kick > 0, KICK_COOLDOWN, (self.kick_cool - TICK).clamp_min(0))
         before = self.cut
         self.cut = before.scatter_add(2, part.flip(1), dmg.flip(1)).clamp(max=1)
 
@@ -630,7 +647,7 @@ class Sim:
         # the count stops while a robot is rising and clears once it stands
         risen = (head[..., 2] > 1.35) & (X[:, :, 0, 2] > 0.75)
         self.down = torch.where(low, self.down + TICK, torch.where(risen, 0.0, self.down))
-        return dict(dmg=dmg, cuts=self.cut - before, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp)
+        return dict(dmg=dmg, cuts=self.cut - before, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp, kick=kick)
 
     # -- queries ---------------------------------------------------------
     def robots(self):

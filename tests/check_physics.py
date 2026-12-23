@@ -105,5 +105,27 @@ for i in range(90):
 check("awkward starts are joined and settle", e0 < 0.001 and s.x[..., 2].min() > -0.05 and s.v.norm(dim=-1).median() < 0.3,
       f"gap {e0:.4f} m, lowest {s.x[..., 2].min():.3f} m, median speed {s.v.norm(dim=-1).median():.2f} m/s")
 
+# 8. kicks: a leg swung into the other robot counts and shoves it back
+def swing(kick):
+    s.reset(all_, noise=0.0)
+    s.cut[..., 2:6] = 1                                     # no arms, so that only the leg can touch
+    way = (s.x[:, NB] - s.x[:, 0]) * torch.tensor([1., 1., 0.], device=dev)
+    u = way / way.norm(dim=-1, keepdim=True)
+    s.x[:, NB:] -= (way - 0.7 * u)[:, None]
+    aside = torch.stack((-u[:, 1], u[:, 0], 0 * u[:, 0]), -1)
+    for r in (0, NB):
+        s.x[:, r + 2:r + 6] += 5 * aside[:, None]
+    p0, n = s.x[:, NB].clone(), 0
+    for i in range(90):
+        a = torch.zeros(64, 2, ACT, device=dev)
+        if kick:                                           # left hip and knee: wind up, then swing
+            a[:, 0, 12], a[:, 0, 14] = (0.5 if i < 10 else -1), (0.5 if i < 16 else -1)
+        hit = (s.tick(s.action_to_target(a))["kick"] > 0).float()
+        n = n + hit * (i < 50)                              # the shove takes longer to play out
+    return ((s.x[:, NB] - p0) * u).sum(-1).mean().item(), n[:, 0].mean().item(), n[:, 1].mean().item()
+(push, n, other), (still, none, _) = swing(True), swing(False)
+check("a kick counts, once, for the kicker, and shoves", 0.9 <= n <= 1.1 and other == 0 and none == 0 and push > still + 0.05,
+      f"{n:.2f} kicks, opponent moved {push:.2f} m against {still:.2f} m without")
+
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

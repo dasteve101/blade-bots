@@ -1,6 +1,6 @@
 """Fight rules, observations and rewards on top of the physics."""
 import torch
-from .sim import (Sim, ACT, ARENA_R, CHUNK, DOWN_SECONDS, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
+from .sim import (Sim, ACT, ARENA_R, CHUNK, DOWN_SECONDS, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
 
 ACT_DIM = ACT * CHUNK
 OBS_DIM = 277
@@ -115,13 +115,15 @@ class FightEnv:
         s = self.sim
         after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
-        gain = 0
+        gain, kick, kicks = 0, 0, 0
         prev, rate = self.prev_a, 0
         events = []
         was_down = s.down
         for k in range(CHUNK):
             ev = s.tick(s.action_to_target(a[:, :, k]))
             gain = gain + (ev["cuts"] * self.value).sum(-1).flip(1)      # by attacker
+            kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
+            kicks = kicks + (ev["kick"] > 0)
             rate = rate + (a[:, :, k] - prev).square().mean(-1)
             prev = a[:, :, k]
             events.append(ev)
@@ -168,6 +170,7 @@ class FightEnv:
         one_foot = (s.foot.sum(-1) == 1).float() * (close > 0.2)
         reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.08 * (1 - tall)
                   + far * ready * (0.10 * close.clamp(-1, 1.2) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
+                  + 0.04 * kick                               # a small nudge to use the legs: 0.2 at most
                   + gain - 0.7 * gain.flip(1)
                   - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
                   - 4.0 * lost.float()
@@ -183,7 +186,7 @@ class FightEnv:
                     tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & (tall > 0.8) & ~s.beaten,
                     rose=(was_down > 0.5) & (s.down == 0) & ~s.beaten,
                     counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
-                    dist=dist[:, 0], events=events)
+                    kicks=kicks, dist=dist[:, 0], events=events)
         return reward, end, info
 
     def reset(self, mask):

@@ -148,7 +148,7 @@ def main():
                     learn[rows[g], g % 2] = 0
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
-            stat = torch.zeros(21, device=dev)
+            stat = torch.zeros(22, device=dev)
             with torch.no_grad():
                 for t in range(T):
                     o = env.obs()
@@ -189,6 +189,7 @@ def main():
                     stat[16] += info["fell"][:start].sum()
                     for k, key in ((17, "rose"), (18, "made"), (19, "counted"), (20, "tried")):
                         stat[k] += info[key][:start].sum()
+                    stat[21] += info["kicks"][:start].sum()
                     env.reset(end)
                 buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
                 adv = torch.zeros(T, P, B, device=dev)
@@ -251,13 +252,13 @@ def main():
             e = max(c[0], 1)
             dt = time.time() - t0
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
-                       cuts=c[4] / e, **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
+                       cuts=c[4] / e, kicks=c[21] / e, **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
                        vs_past=c[6] / max(c[6] + c[7], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
                        rises=c[17] / max(c[17] + c[19], 1), finish=c[18] / max(c[20], 1), reach=env.sim.reach, stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             if it % 10 == 0 or it <= it0 + 3:
-                print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f}  "
+                print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f} kick {rec['kicks']:.2f}  "
                       f"head {rec['beheaded']:.2f} half {rec['halved']:.2f} arms {rec['disarmed']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
                       f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} finish {rec['finish']:.2f} reach {rec['reach']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
