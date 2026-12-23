@@ -36,7 +36,8 @@ class Brains(nn.Module):
         super().__init__()
         self.p = p
         self.std_cap = 0.8
-        self.actor = StackedMLP(p, (OBS_DIM, *HIDDEN, ACT_DIM), 0.01)
+        # full-size random outputs: an untrained robot flails instead of holding its stance
+        self.actor = StackedMLP(p, (OBS_DIM, *HIDDEN, ACT_DIM), 1.0)
         self.critic = StackedMLP(p, (OBS_DIM, *HIDDEN, 1), 1.0)
         self.log_std = nn.Parameter(torch.full((p, 1, ACT_DIM), math.log(0.45)))
         self.register_buffer("mean", torch.zeros(p, 1, OBS_DIM))
