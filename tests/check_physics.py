@@ -169,5 +169,28 @@ speed = (p1 - p0)[1].item() / sum(MASS)
 check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.2 and (tot1 - tot0).abs().max() < 0.05,
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
 
+# 11. small training discs: starts fit on them, the edge is seen, and standing past it means falling
+from combat.env import FightEnv
+from combat import sim as S
+e = FightEnv(512, dev, compile=False)
+t = e.sim
+t.small, t.practice, t.odd_start = 1.0, 0.0, 0.0
+e.reset(torch.ones(512, dtype=torch.bool, device=dev))
+out = t.x[:, [0, NB], :2].norm(dim=-1)
+room = (t.arena[:, None] - out).min().item()
+eq = [k for k in range(277) if torch.allclose(e.obs()[..., k], (t.arena[:, None] - out).clamp(-1, 2), atol=1e-4)]
+check("robots start inside small discs and see the edge", room > 0.5 and len(eq) >= 1 and t.arena.min() < 3 and t.arena.max() > 7,
+      f"radius {t.arena.min():.1f}..{t.arena.max():.1f} m, least room {room:.2f} m, input {eq}")
+t.arena[:256], t.arena[256:] = 2.5, ARENA_R
+t.reset(torch.zeros(512, dtype=torch.bool, device=dev), 0.0)
+t.x[..., :2] -= t.x[:, :1, :2].clone()
+t.x[:, :NB, 0] += 3.2
+t.x[:, NB:, 0] -= 3.2
+t.v, t.w = t.v * 0, t.w * 0
+for i in range(40):
+    t.tick(t.adef.expand(512, 2, ACT))
+low = t.x[:, 0, 2]
+check("past the edge of a small disc is thin air", low[:256].max() < 0 and low[256:].min() > 0.5, f"hips {low[:256].max():.2f} m against {low[256:].min():.2f} m on the full disc")
+
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

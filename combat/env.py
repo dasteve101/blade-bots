@@ -50,9 +50,9 @@ class FightEnv:
         s = self.sim
         X, Q, V, W = s.robots()
         hand, tip = s.blades()
-        return self._obs(X, Q, V, W, hand, tip, s.head(), s.cut, s.gone(), s.cool, s.foot, s.target)
+        return self._obs(X, Q, V, W, hand, tip, s.head(), s.cut, s.gone(), s.cool, s.foot, s.target, s.arena)
 
-    def _observe(self, X, Q, V, W, hand, tip, head, cut, gone, cool, foot, target):
+    def _observe(self, X, Q, V, W, hand, tip, head, cut, gone, cool, foot, target, arena):
         """Joint points, angles and velocities of both robots, in own heading frame."""
         n, s = self.n, self.sim
         ex = torch.zeros_like(X[:, :, 0]) + X.new_tensor([1., 0., 0.])
@@ -80,7 +80,7 @@ class FightEnv:
         ang = qvec2(qmul(qconj(qp), qc)) * jhas
         jv = qrot(qconj(qp), W[:, :, s.jch] - W[:, :, s.jpar]) * jhas
         cen = one(-org)
-        edge = ARENA_R - org.square().sum(-1, keepdim=True).clamp_min(1e-8).sqrt()
+        edge = arena.view(-1, 1, 1) - org.square().sum(-1, keepdim=True).clamp_min(1e-8).sqrt()
         parts = [
             f(loc(X) * has), 0.2 * f(vec(V) * has), f(ang), 0.1 * f(jv),                     # 30 30 27 27
             one(qrot(Q[:, :, 0], ez)), one(qrot(Q[:, :, 1], ez)), 0.2 * one(W[:, :, 0]),  # 9

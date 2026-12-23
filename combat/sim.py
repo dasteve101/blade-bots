@@ -18,7 +18,9 @@ NB = 10
 NJ = 9
 ACT = 19            # actuated degrees of freedom per robot
 
-ARENA_R = 8.0
+ARENA_R = 8.0       # the real disc, always this size in the browser
+SMALL_R = 2.5       # in training some fights are on smaller discs, down to this, so that pushing pays
+SMALL_SHARE = 0.5   # share of training fights, get-up practice aside, on a disc of random size
 TICK = 1 / 60       # joint targets change at this rate
 SUBSTEPS = 8
 H = TICK / SUBSTEPS
@@ -332,6 +334,7 @@ class Sim:
         self.q[..., 0] = 1
         self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
         self.kick_cool = z(2)
+        self.small, self.arena = 0.0, torch.full((n,), ARENA_R, device=device)
         self.foot = z(2, 2)
         # get-up practice: which robots started part way through a move, and how far down
         # the list of moments, from nearly up to flat on the floor, starts are drawn
@@ -394,8 +397,13 @@ class Sim:
         gap = 1.6 + 5.0 * torch.rand(n, device=d) ** 1.5 * noise + (1 - noise) * 1.4
         practice = (torch.rand(n, device=d) < self.practice) & (noise >= 1)
         gap = torch.where(practice, 5 + 4 * torch.rand(n, device=d), gap)
+        # a disc of random size for some fights; get-up practice keeps the full one
+        some = (torch.rand(n, device=d) < self.small) & ~practice & (noise >= 1)
+        arena = torch.where(some, SMALL_R + (ARENA_R - SMALL_R) * torch.rand(n, device=d), ARENA_R)
+        self.arena = torch.where(mask, arena, self.arena)
+        gap = torch.minimum(gap, 2 * (arena - 0.9))
         ang = torch.rand(n, device=d) * 2 * math.pi
-        room = ARENA_R - 0.8 - gap / 2
+        room = arena - 0.8 - gap / 2
         rad, th = room * torch.rand(n, device=d).sqrt() * noise, torch.rand(n, device=d) * 2 * math.pi
         cen = torch.stack((rad * torch.cos(th), rad * torch.sin(th)), -1)
         axis = torch.stack((torch.cos(ang), torch.sin(ang)), -1)
@@ -469,7 +477,7 @@ class Sim:
         dist = dist + 100 * (1 - capon[:, 0, :, None] * capon[:, 1, None])
         return dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices
 
-    def _substep(self, x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick):
+    def _substep(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick):
         """att, motor (n,18,1): joint attached, motor strength. gon, pon: usable contacts."""
         n = x.shape[0]
         # integrate
@@ -554,7 +562,7 @@ class Sim:
         gx, gq = x[:, self.gbody], q[:, self.gbody]
         r = qrot(gq, self.gloc.expand(n, -1, -1))
         p = gx + r
-        on = (p[..., :2].square().sum(-1, keepdim=True) < ARENA_R ** 2) & (p[..., 2:] > -0.25)
+        on = (p[..., :2].square().sum(-1, keepdim=True) < arena.view(-1, 1, 1) ** 2) & (p[..., 2:] > -0.25)
         r = r - up * self.grad
         depth = self.grad - p[..., 2:]
         touch = on & (depth > 0) & gon
@@ -645,7 +653,7 @@ class Sim:
         foot, kick = 0, torch.zeros(n, 2, device=self.device)
         for _ in range(SUBSTEPS):
             x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, f = self._sub(
-                x, q, v, w, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick)
+                x, q, v, w, self.arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick)
             foot = foot + f
         self.x, self.q, self.v, self.w = x, q, v, w
         self.foot = (foot > 0).float() * (1 - gone[..., [7, 9]])

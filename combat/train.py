@@ -16,7 +16,7 @@ import torch
 
 from .env import FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import Brains, actor_params, stack_fighters, grow, grow_opt
-
+from .sim import SMALL_SHARE
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
 
@@ -98,6 +98,7 @@ def main():
         """1: stay on your feet. 2: fight. 3: the real rules, awkward starts and getting up."""
         env.down_limit, env.sim.odd_start, env.sim.practice = full_rules if n == 3 else (FIRST_FALL, 0.0, 0.0)
         env.poise = 0.12 if n == 1 else 0.0
+        env.sim.small = SMALL_SHARE if n == 3 else 0.0
     set_lesson(lesson)
     env.sim.reach = reach
     falls, cuts = 1.0, 0.0                              # running share of fights lost by falling, parts cut per fight
