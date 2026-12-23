@@ -65,7 +65,7 @@ function clang(pos, power, metal) {
 }
 
 // ---- fight engine: physics and brains run here, a little ahead of playback --------
-const RULES = { seconds: 45, down: M.down_seconds, aftermath: 200 };
+const RULES = { seconds: 60, down: M.down_seconds, aftermath: 200 };
 const pick = { run: null, red: "latest", blue: "latest", gpu: true };
 let frames = [], head = 0, done = 0, over = false, result = null;
 let paused = false, speed = 1, names = ["", ""], notice = "LOADING", clashCool = 0, backend = "", session = 0;

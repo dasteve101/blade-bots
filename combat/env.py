@@ -26,7 +26,7 @@ STRIKE = 1.5                                                # hips this close (m
 
 
 class FightEnv:
-    def __init__(self, n, device, compile=True, max_seconds=20.0, down_limit=DOWN_SECONDS, noise=1.0):
+    def __init__(self, n, device, compile=True, max_seconds=60.0, down_limit=DOWN_SECONDS, noise=1.0):
         self.sim = Sim(n, device, compile)
         self.n, self.device, self.noise = n, device, noise
         self.max_steps, self.down_limit = int(max_seconds / DT), down_limit
@@ -37,7 +37,6 @@ class FightEnv:
         self.value = torch.tensor(VALUE, device=device)
         self._obs = torch.compile(self._observe, dynamic=False) if compile else self._observe
         self.sim.reset(torch.ones(n, dtype=torch.bool, device=device), noise)
-        self.tall = self.height()
         self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
         self.met = self.gap() < STRIKE + 0.5                # already within striking distance, or started there
 
@@ -140,20 +139,13 @@ class FightEnv:
         maimed = s.gone()[..., 2:].amax(-1)
 
         tall = self.height()
-        rise, self.tall = tall - self.tall, tall
         X, Q, V, W = s.robots()
-        # height counts only over the disc: going off it has its own price
-        rise = rise * (X[:, :, 0, :2].square().sum(-1) < s.arena[:, None] ** 2)
         ez = torch.zeros_like(X[:, :, 0]) + X.new_tensor([0., 0., 1.])
-        ex = torch.zeros_like(X[:, :, 0]) + X.new_tensor([1., 0., 0.])
         up = qrot(Q[:, :, 1], ez)[..., 2]
         to = (X.flip(1)[:, :, 0] - X[:, :, 0]) * X.new_tensor([1., 1., 0.])
         dist = to.square().sum(-1).clamp_min(1e-6).sqrt()
         dirn = to / dist[..., None]
-        face = (qrot(Q[:, :, 1], ex) * dirn).sum(-1)
         close = (V[:, :, 0] * dirn).sum(-1)
-        _, tip = s.blades()
-        buried = (-tip[..., 2]).clamp(0, .3).sum(-1)
         floor = s.on_floor()
 
         winner = after[:, None] & ~s.beaten
@@ -178,20 +170,19 @@ class FightEnv:
         arrive = (dist[:, 0] < STRIKE) & ~self.met & fresh
         self.met = self.met | arrive
         pace = self.ground / (self.t * DT).clamp_min(0.2)[:, None]
-        ready = (tall > 0.7).float()
-        reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise
+        # no pay for how it stands or where it looks, so that it can try any position
+        reward = (self.poise * tall * up.clamp(0, 1)          # first lesson only
                   - 0.02 * floor                              # only feet belong on the floor
                   + 0.04 * kick                               # a small nudge to use the legs: 0.2 at most
                   + 0.3 * stabs                               # and to try the point of the blade
                   + gain - gain.flip(1)
-                  - 0.05 * buried * ready
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
                   - 5.0 * timeout.float()[:, None])
         # after the win: stand upright and calm
-        calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.02 * floor - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
-                - 0.05 * buried * ready - 4.0 * fell.float())
+        calm = (0.05 * up.clamp(0, 1) * tall - 0.02 * floor - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
+                - 4.0 * fell.float())
         reward = torch.where(after[:, None], calm * winner, reward)
         info = dict(won=won, reason=reason, decided=decided, over=over,
                     stood=after_end & (winner & (s.down == 0)).any(-1), fell=after_end & ~(winner & (s.down == 0)).any(-1),
@@ -208,7 +199,6 @@ class FightEnv:
         self.ground = torch.where(mask[:, None], 0.0, self.ground)
         self.met = torch.where(mask, self.gap() < STRIKE + 0.5, self.met)
         self.after = torch.where(mask, 0.0, self.after)
-        self.tall = torch.where(mask[:, None], self.height(), self.tall)
         m = mask[:, None]
         # parts already missing at the start do not count as cut off in this fight
         self.lost_parts = torch.where(m, (self.sim.cut >= 1).float().sum(-1), self.lost_parts)

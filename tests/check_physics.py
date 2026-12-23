@@ -205,9 +205,13 @@ def prize(how):
         e.sim.x[:, NB:, :2] *= 20 / e.sim.x[:, NB:NB + 1, :2].norm(dim=-1, keepdim=True)
     if how == "cut":
         e.sim.cut[:, 1, 0] = 1
+    if how == "late":
+        e.t[:] = 60 * 30 - 1
     r, _, info = e.step(torch.zeros(64, 2, 2 * ACT, device=dev))
     return r.mean(0), info["won"][:, 0].float().mean().item(), info["reason"].float().mean().item()
-edge, cut, none = prize("edge"), prize("cut"), prize("none")
+edge, cut, none, late = prize("edge"), prize("cut"), prize("none"), prize("late")
+check("standing about pays nothing, and a minute is the limit", none[0].abs().max() < 1e-6 and none[2] == 0 and late[2] == 6 and (late[0] + 5).abs().max() < 1e-6,
+      f"idle {none[0].tolist()}, at one minute {late[0].tolist()}")
 check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and (edge[0] - none[0] - torch.tensor([RING, -RING], device=dev)).abs().max() < 0.5
       and (cut[0] - none[0] - torch.tensor([WIN, -LOSS], device=dev)).abs().max() < 0.5,
       f"winner and loser: edge {[round(k, 2) for k in (edge[0] - none[0]).tolist()]}, cutting {[round(k, 2) for k in (cut[0] - none[0]).tolist()]}")
