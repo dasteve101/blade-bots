@@ -76,7 +76,7 @@ async function loadBrain(side) {
 }
 const label = (c) => {
   const n = pick[c] === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(pick[c].slice(5));
-  return n ? `GEN ${n}` : "";
+  return Number.isFinite(n) ? `GEN ${n}` : "";
 };
 
 async function newFight() {
@@ -297,10 +297,13 @@ async function loadState() {
   chart(runs[pick.run]?.metrics ?? []);
 }
 function fill(sel, opts, value) {
-  sel.replaceChildren(...opts.map(([v, t]) => new Option(t, v, false, v === value)));
+  // leave the list alone unless it really changed: rebuilding it closes it under the user's cursor
+  const same = opts.length === sel.options.length && opts.every(([v], i) => sel.options[i].value === v);
+  if (!same && (document.activeElement !== sel || !opts.some(([v]) => v === sel.value))) sel.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
+  if (sel.value !== value) sel.value = value;
 }
-$("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; loadState(); };
-for (const k of ["red", "blue"]) $(k).onchange = () => (pick[k] = $(k).value);
+$("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; $("run").blur(); score.red = score.blue = 0; newFight(); };
+for (const k of ["red", "blue"]) $(k).onchange = () => { pick[k] = $(k).value; $(k).blur(); score.red = score.blue = 0; newFight(); };
 $("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
 $("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
 function toggleMenu() {
