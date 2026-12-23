@@ -186,6 +186,7 @@ class FightEnv:
                   + far * ready * (0.10 * close.clamp(-1, 4) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
                   + 0.25 * pace.clamp(0, 4) * arrive[:, None] * (tall > 0.7)
                   + 0.04 * kick                               # a small nudge to use the legs: 0.2 at most
+                  + 0.3 * stabs                               # and to try the point of the blade
                   + gain - 0.7 * gain.flip(1)
                   - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
                   - 4.0 * lost.float()
