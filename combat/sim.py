@@ -384,7 +384,8 @@ class Sim:
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
         self.beaten = self.beaten & ~m
-        self.assist = torch.where(m, self.assist_max * torch.rand(n, 2, device=d), self.assist)
+        self.assist = torch.where(m, self.assist_max * (0.7 + 0.3 * torch.rand(n, 2, device=d))
+                                  * (torch.rand(n, 2, device=d) > 0.15), self.assist)      # some always go without
         self.sealed = self.sealed & ~mask
         # In training some robots start already maimed, to learn to cope with it.
         # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin
@@ -582,7 +583,8 @@ class Sim:
         gon = gon.view(n, 2 * self.ng, 1)
         if self.assist_max > 0:
             tall = ((self.head()[..., 2] - 0.15) / 1.45).clamp(0, 1)
-            pull = self.assist * (1.5 * (1 - tall)).clamp(max=1) * ~self.beaten * (x[:, [0, NB], 2] > 0)
+            # from the moment it is down until it stands, easing off near full height
+            pull = self.assist * ((0.97 - tall) / 0.12).clamp(0, 1) * (self.down > 0) * ~self.beaten * (x[:, [0, NB], 2] > 0)
             v = v.clone()
             v[:, [1, NB + 1], 2] += pull * (sum(MASS) / MASS[1] * GRAV * TICK)
         pairs = self._bp(x, q, capon)

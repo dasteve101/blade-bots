@@ -18,6 +18,9 @@ from .env import FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import Brains, actor_params, stack_fighters
 
 
+ASSIST = 0.9         # get-up harness at the start, as a share of body weight: enough to lift a limp robot
+
+
 def save(path, brains, opt, meta):
     tmp = path.with_suffix(".tmp")
     torch.save(dict(brains={k: v.detach().cpu() for k, v in brains.state_dict().items()},
@@ -33,13 +36,14 @@ def main():
     ap.add_argument("--epochs", type=int, default=4)
     ap.add_argument("--minibatches", type=int, default=4)
     ap.add_argument("--iters", type=int, default=1_000_000)
+    ap.add_argument("--until", type=int, default=0, help="stop at this generation")
     ap.add_argument("--minutes", type=float, default=0, help="stop after this long (0 = until Ctrl-C)")
     ap.add_argument("--rivals", action="store_true", help="separate red and blue networks")
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--entropy", type=float, default=0.0005)
     ap.add_argument("--std-end", type=float, default=0.16, help="final exploration noise")
-    ap.add_argument("--std-decay", type=float, default=400, help="million samples over which noise shrinks")
+    ap.add_argument("--std-decay", type=float, default=300, help="million samples over which noise shrinks")
     ap.add_argument("--save-every", type=int, default=50)
     ap.add_argument("--vram", type=float, default=0.10, help="max fraction of GPU memory")
     ap.add_argument("--device", default="cuda:0")
@@ -56,12 +60,12 @@ def main():
     latest = out / "latest.pt"
 
     P = 2 if a.rivals else 1
-    it0, steps, lr, opt_state, assist = 0, 0, a.lr, None, 1.0
+    it0, steps, lr, opt_state, assist = 0, 0, a.lr, None, ASSIST
     brains = Brains(P).to(dev)
     if latest.exists() and not a.fresh:
         ck = torch.load(latest, map_location=dev, weights_only=True)
         it0, steps, lr = ck["meta"]["iter"], ck["meta"]["steps"], ck["meta"]["lr"]
-        assist = ck["meta"].get("assist", 1.0)
+        assist = ck["meta"].get("assist", ASSIST)
         sd = ck["brains"]
         P0 = sd["log_std"].shape[0]
         if P0 == 2:
@@ -109,11 +113,12 @@ def main():
     def logp_of(mu, std, act):
         return (-0.5 * ((act - mu) / std).square() - std.log() - 0.5 * math.log(2 * math.pi)).sum(-1)
 
+    trend = 0.45                                        # running success rate of helped robots
     log = open(out / "metrics.jsonl", "a")
     t_start = time.time()
     it = it0
     try:
-        for it in range(it0 + 1, it0 + a.iters + 1):
+        for it in range(it0 + 1, (a.until or it0 + a.iters) + 1):
             t0 = time.time()
             if pool and (frozen is None or it % 10 == 0):
                 frozen = draw_opponents()
@@ -238,10 +243,15 @@ def main():
                       f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} solo {rec['solo']:.2f} assist {rec['assist']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
             # loosen the harness as they get better at rising
-            if rec["rises"] > 0.6:
-                env.sim.assist_max = max(0.0, env.sim.assist_max * 0.985 - 0.0005)
+            helped = c[17] - c[18] + c[19] - c[20]
+            if helped >= 30:
+                trend += 0.1 * ((c[17] - c[18]) / helped - trend)
+                if trend > 0.6:
+                    env.sim.assist_max = max(0.0, env.sim.assist_max - 0.003)
+                elif trend < 0.3:
+                    env.sim.assist_max = min(ASSIST, env.sim.assist_max + 0.003)
             meta = dict(iter=it, steps=steps, lr=lr, assist=env.sim.assist_max, rivals=P == 2, seconds=rec["seconds"])
-            if it % a.save_every == 0 or it == it0 + 1:
+            if it % a.save_every == 0 or it == 1:
                 f = out / f"ckpt_{it:06d}.pt"
                 save(f, brains, None, meta)
                 pool.append(f)
