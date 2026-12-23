@@ -128,6 +128,7 @@ def main():
         """1: stay on your feet. 2: fight. 3: the real rules, awkward starts and getting up."""
         env.down_limit, env.sim.odd_start, env.sim.practice = full_rules if n == 3 else (FIRST_FALL, 0.0, 0.0)
         env.poise = 0.12 if n == 1 else 0.0
+        env.finish = n == 3
         env.sim.small = SMALL_SHARE if n == 3 else 0.0
         env.sim.tilted, env.sim.one_leg = (TILTED, ONE_LEG) if n == 3 else (0.0, 0.0)
     set_lesson(lesson)

@@ -33,6 +33,7 @@ class FightEnv:
         self.n, self.device, self.noise = n, device, noise
         self.max_steps, self.down_limit = int(max_seconds / DT), down_limit
         self.t = torch.zeros(n, device=device)
+        self.finish = True                                  # a fallen robot is counted out only while it lies still
         self.style = None                                   # "stab" or "kick": pay extra for it, see taste()
         self.poise = 0.0                                    # extra pay for being on your feet (first lesson)
         self.worst = torch.zeros(n, 2, device=device)       # highest the count got since each was last properly up
@@ -119,7 +120,7 @@ class FightEnv:
         head, half = s.cut[..., 0] >= 1, s.cut[..., 1] >= 1
         arms = (gone[..., 3] + gone[..., 5]) >= 2
         lost_ring = s.robots()[0][:, :, 0, 2] < -0.6
-        lost_down = (s.down > self.down_limit) & ~lost_ring
+        lost_down = ((s.still if self.finish else s.down) > self.down_limit) & ~lost_ring
         lost = head | half | arms | lost_ring | lost_down
         timeout = (self.t >= self.max_steps) & ~lost.any(-1)
         reason = torch.zeros(self.n, dtype=torch.long, device=self.device)
@@ -207,7 +208,7 @@ class FightEnv:
                     # robots that started part way up: are they on their feet 2.5 s in?
                     tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & ~s.beaten,
                     rose=rose,
-                    counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
+                    counted=lost & (reason == 5)[:, None], length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
                     kicks=kicks, stabs=stabs, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
         return reward, end, info
 

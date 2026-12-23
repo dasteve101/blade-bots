@@ -51,10 +51,14 @@ KICK_COOLDOWN = 1.0 # seconds before the next kick counts
 # parts 2..9 are the limb bodies, each coming off at its upper joint.
 PARTS = ["head", "trunk"] + BODY_NAMES[2:]
 TOUGH = [32., 72., 30., 22., 30., 22., 36., 26., 36., 26.]
-LIMP = 0.03         # motor strength left in a severed limb
-DOWN_SECONDS = 4.0  # a robot with more than its feet on the floor this long loses
+LIMP = 0.03         # motor strength left in a severed limb. Below DEAD a joint is not driven at all, it only drags:
+DEAD, DRAG = 0.05, 0.15     # like a stiff hinge, with up to DRAG of its motor's strength, so that a dead robot slumps and lies still
+DOWN_SECONDS = 4.0  # a robot lying still this long, with more than its feet on the floor, loses
+# With any part of it going somewhere faster than WRIGGLE (m/s, averaged over about WRIGGLE_TIME s, so that shaking
+# does not count), a robot on the floor is still in the fight.
+WRIGGLE, WRIGGLE_TIME = 0.7, 0.2
 DOWN_TRAIN = 10.0   # and in training, where there is time to learn to get up
-RISE = 4.0          # the count runs back this many times faster once only its feet touch
+RISE = 4.0          # time on the floor (which decides who is up, not who loses) runs back this many times faster once only its feet touch
 ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or lying down
 TILTED = 0.4        # chance in training that a robot standing up starts tilted, any way, by up to TILT_MOST
 TILT_MOST = 0.6     # rad; the fighters save nearly all of the first 0.2 and hardly any past 0.4
@@ -355,7 +359,8 @@ class Sim:
         z = lambda *s: torch.zeros(n, *s, device=device)
         self.x, self.q, self.v, self.w = z(20, 3), z(20, 4), z(20, 3), z(20, 3)
         self.q[..., 0] = 1
-        self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
+        self.cut, self.cool, self.down, self.still = z(2, 10), z(2, 2), z(2), z(2)     # s on the floor, s lying still on it
+        self.going = torch.zeros(n, 2 * NB, 3, device=device)
         self.kick_cool = z(2)
         # Which side of each other every red and blue blade are on (sign, 0 = not known yet).
         # A fast blade can jump clean over another between two steps; this tells that it did.
@@ -488,7 +493,8 @@ class Sim:
         leg = torch.nn.functional.one_hot(torch.randint(6, 10, (n, 2), device=d), 10).float()      # a thigh, and so all below it, or a shin
         maim = torch.where(hop[:, None, None], leg, maim)
         self.cut = torch.where(mask.view(n, 1, 1), maim, self.cut)
-        self.down = torch.where(m, 0.0, self.down)
+        self.down, self.still = torch.where(m, 0.0, self.down), torch.where(m, 0.0, self.still)
+        self.going = torch.where(mask.view(n, 1, 1), 0.0, self.going)
 
     def action_to_target(self, a):
         """[-1,1] action -> joint angles; 0 is the guard stance."""
@@ -678,9 +684,11 @@ class Sim:
             tgt = torch.where(out, lim, qt[:, c["j"]])
             err = qvec2(qmul(rq, qconj(qexp(tgt))))
             dq = qvec2(qmul(rq, qconj(rq0)))
-            kp = torch.where(out, 4000.0, c["kp"] * motor[:, c["j"]]) * H * H
-            kd = torch.where(out, 20.0, c["kd"]) * H
-            tau = torch.where(out, 1500.0, c["tau"] * motor[:, c["j"]]) * H * H
+            power = motor[:, c["j"]]
+            dead = power < DEAD
+            kp = torch.where(out, 4000.0, torch.where(dead, 0.0, c["kp"] * power)) * H * H
+            kd = torch.where(out, torch.where(dead, 100.0, 20.0), c["kd"]) * H
+            tau = torch.where(out, 1500.0, c["tau"] * torch.where(dead, DRAG, power)) * H * H
             Ra = qmat(qa)
             W = sym_conj(Sa + Sb, Ra)
             g = 1 / (kp + kd)
@@ -785,7 +793,12 @@ class Sim:
 
         # Any stance on the feet is fine, however low. Running back rather than clearing at
         # once means that bouncing on the floor does not stop the count.
-        self.down = torch.where(self.on_floor() > 0, self.down + TICK, (self.down - RISE * TICK).clamp_min(0))
+        floor = self.on_floor() > 0
+        self.down = torch.where(floor, self.down + TICK, (self.down - RISE * TICK).clamp_min(0))
+        # The count to losing starts again whenever it moves: a robot that wriggles has to be finished off.
+        self.going = self.going + (self.v - self.going) * (TICK / WRIGGLE_TIME)        # each part's velocity, shaking averaged out
+        fastest = (self.going.view(n, 2, NB, 3).square().sum(-1) * (1 - gone)).amax(-1)
+        self.still = torch.where(floor & (fastest < WRIGGLE ** 2), self.still + TICK, 0.0)
         return dict(dmg=dmg, stab=bests.view(n, 2, 2) * (dmg > 0), cuts=self.cut - before, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp, kick=kick)
 
     # -- queries ---------------------------------------------------------

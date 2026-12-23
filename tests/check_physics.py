@@ -128,6 +128,25 @@ def swing(kick):
 check("a kick counts, once, for the kicker, and shoves", 0.9 <= n <= 1.1 and other == 0 and none == 0 and push > still + 0.05,
       f"{n:.2f} kicks, opponent moved {push:.2f} m against {still:.2f} m without")
 
+# a robot on the floor is counted out only while it lies still
+t = Sim(64, dev, compile=False)
+t.reset(all_, noise=0.0)
+t.x[:, NB:, :2] += (t.x[:, NB:NB + 1] - t.x[:, :1])[..., :2]       # out of each other's reach
+t.beaten[:] = True                                              # limp, so both fall and lie there
+most = torch.zeros(64, 2, device=dev)
+for i in range(480):
+    if i == 330:
+        lay, stir = t.still.clone(), (t.v * t.v).sum(-1).sqrt().amax(-1).quantile(0.9).item()
+        t.beaten[:, 0] = False                                  # then red wakes up and thrashes about, on the floor or trying to rise
+    if i >= 330 and (i - 330) % 12 == 0:
+        a = 2 * torch.rand(64, 2, ACT, device=dev) - 1
+    t.tick(t.action_to_target(a) if i >= 330 else t.adef.expand(64, 2, ACT))
+    if i >= 360:
+        most = torch.maximum(most, t.still)
+check("lying still is counted, wriggling starts the count again", lay.median() > 1 and most[:, 0].median() < 1 and most[:, 1].median() > 2,
+      f"limp for 5.5 s: {lay.median():.1f} s; then thrashing {most[:, 0].median():.1f} s at most, still limp {most[:, 1].median():.1f} s")
+check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
+
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all
 def poke(sideways, part, speed=5.0):
     s.reset(all_, noise=0.0)

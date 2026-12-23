@@ -122,7 +122,7 @@ export class Fight {
       }
       start[r] = odd ? odd.t : this.free.map(([j, k]) => M.joints[j].def[k]);
     }
-    this.cut = [0, 1].map(() => new Array(10).fill(0)); this.heads = [null, null]; this.sealed = false; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.foot = [[0, 0], [0, 0]];
+    this.cut = [0, 1].map(() => new Array(10).fill(0)); this.heads = [null, null]; this.sealed = false; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.still = [0, 0]; this.going = this.x.map(() => [0, 0, 0]); this.foot = [[0, 0], [0, 0]];
     this.side = [0, 0, 0, 0];                               // which side of each other each pair of blades is on
     this.target = start;
     this.power = [1, 1];
@@ -290,9 +290,10 @@ export class Fight {
       for (let k = 0; k < 3; k++) {
         const lim = clamp(rv[k], J.lo[k], J.hi[k]), out = Math.abs(rv[k] - lim) > 1e-6;
         tgt[k] = out ? lim : want[k];
-        kp[k] = (out ? 4000 : J.kp * f) * H * H;
-        kd[k] = (out ? 20 : J.kd) * H;
-        tau[k] = (out ? 1500 : J.tau * f) * H * H;
+        const dead = f < M.dead;                              // not driven, it only drags like a stiff hinge
+        kp[k] = (out ? 4000 : dead ? 0 : J.kp * f) * H * H;
+        kd[k] = (out ? (dead ? 100 : 20) : J.kd) * H;
+        tau[k] = (out ? 1500 : J.tau * (dead ? M.drag : f)) * H * H;
       }
       const err = qvec2(qmul(rq, qconj(qexp(tgt)))), dq = qvec2(qmul(rq, qconj(rq0)));
       const R = qmat(q[a]), W = symConj(symAdd(Sa, Sb), R), rhs = [];
@@ -381,7 +382,15 @@ export class Fight {
     });
     this.heads.forEach((h) => h && this.moveHead(h));
     for (let r = 0; r < 2; r++) {
-      this.down[r] = this.onFloor(r) ? this.down[r] + T : Math.max(0, this.down[r] - M.rise * T);
+      const floor = this.onFloor(r), off = gone[r];
+      this.down[r] = floor ? this.down[r] + T : Math.max(0, this.down[r] - M.rise * T);
+      // the count to losing starts again whenever it moves: a robot that wriggles has to be finished off
+      let fastest = 0;
+      for (let b = 0; b < this.NB; b++) {                      // each part's velocity, shaking averaged out
+        const i = r * this.NB + b, u = (this.going[i] = mad(this.going[i], sub(this.v[i], this.going[i]), T / M.wriggle_time));
+        if (!off[b]) fastest = Math.max(fastest, dot(u, u));
+      }
+      this.still[r] = floor && fastest < M.wriggle ** 2 ? this.still[r] + T : 0;
     }
     return { dmg, stab: ev.stab.map((s, k) => (dmg[k] > 0 ? s : 0)), severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
   }
@@ -449,7 +458,7 @@ export class Fight {
     const gone = [this.gone(0), this.gone(1)];
     const head = this.cut.map((c) => c[0] >= 1), half = this.cut.map((c) => c[1] >= 1), arms = gone.map((g) => g[3] && g[5]);
     const ring = [0, 1].map((r) => this.x[r * this.NB][2] < -0.6);
-    const down = this.down.map((d, r) => d > downLimit && !ring[r]);
+    const down = this.still.map((d, r) => d > downLimit && !ring[r]);
     const lost = [0, 1].map((r) => head[r] || half[r] || arms[r] || ring[r] || down[r]), any = (a) => a[0] || a[1];
     if (!any(lost)) return this.t >= maxSeconds ? { lost, winner: null, reason: "timeout" } : null;
     return { lost, winner: lost[0] && lost[1] ? null : lost[0] ? "blue" : "red", legs: lost.some((l, r) => l && (gone[r][7] || gone[r][9])),
@@ -467,7 +476,7 @@ export class Fight {
     }
     ev.dmg.forEach((d, s) => f.set([d, ...ev.pos[s]], HITS + s * 4));
     f.set([ev.clash, ...ev.clashPos], CLASH);
-    f.set(this.down, DOWN);
+    f.set(this.still, DOWN);
     f.set(ev.stab, STABS);
     return f;
   }
