@@ -37,6 +37,7 @@ HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
 PARTS = ["head", "trunk"] + BODY_NAMES[2:]
 TOUGH = [50., 130., 45., 32., 45., 32., 58., 40., 58., 40.]
 LIMP = 0.03         # motor strength left in a severed limb
+BEATEN = 0.02       # and in a robot that has lost
 
 # ---------------------------------------------------------------- robot model
 # centre of mass of each body in the rest pose
@@ -304,6 +305,8 @@ class Sim:
         self.q[..., 0] = 1
         self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
         self.foot = z(2, 2)
+        self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
+        self.sealed = torch.zeros(n, dtype=torch.bool, device=device)      # fight decided, no more cutting
         self.target = self.adef.expand(n, 2, ACT).clone()
         self._sub = torch.compile(self._substep, dynamic=False) if compile else self._substep
         self._bp = torch.compile(self._broadphase, dynamic=False) if compile else self._broadphase
@@ -353,6 +356,8 @@ class Sim:
         self.target = torch.where(m, self.adef, self.target)
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
+        self.beaten = self.beaten & ~m
+        self.sealed = self.sealed & ~mask
         # In training some robots start already maimed, to learn to cope with it.
         # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin
         odds = self.tough.new_tensor([0, 0, .04, .06, .04, .06, .01, .02, .01, .02])
@@ -541,7 +546,8 @@ class Sim:
         x, q, v, w = self.x, self.q, self.v, self.w
         gone = self.gone()
         att = (self.cut[..., 1:] < 1).float().view(n, 2 * NJ, 1)
-        motor = (1 - (1 - LIMP) * gone[..., 1:]).view(n, 2 * NJ, 1)
+        motor = 1 - (1 - LIMP) * gone[..., 1:]
+        motor = (motor * torch.where(self.beaten, BEATEN, 1.0)[..., None]).view(n, 2 * NJ, 1)
         capon = 1 - gone[..., self.cbody]
         gon = torch.ones(n, 2, self.ng, dtype=torch.bool, device=self.device)
         gon[..., -len(_LOOSE):] = gone[..., self.loose] > 0
@@ -566,6 +572,7 @@ class Sim:
         part = self.cpart[bestc].view(n, 2, 2)
         dmg = torch.where(live, best / self.tough[part], 0.0)   # by attacker, by blade
         self.cool = torch.where(live, HIT_COOLDOWN, (self.cool - TICK).clamp_min(0))
+        dmg = torch.where(self.sealed[:, None, None], 0.0, dmg)
         before = self.cut
         self.cut = before.scatter_add(2, part.flip(1), dmg.flip(1)).clamp(max=1)
 

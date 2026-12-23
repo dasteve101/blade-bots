@@ -102,7 +102,7 @@ def main():
     B = N * 2 // P
     buf = dict(obs=torch.zeros(T, P, B, OBS_DIM, device=dev), act=torch.zeros(T, P, B, ACT_DIM, device=dev),
                logp=torch.zeros(T, P, B, device=dev), val=torch.zeros(T + 1, P, B, device=dev),
-               rew=torch.zeros(T, P, B, device=dev), done=torch.zeros(T, P, B, device=dev))
+               live=torch.zeros(T, P, B, device=dev), rew=torch.zeros(T, P, B, device=dev), done=torch.zeros(T, P, B, device=dev))
 
     def logp_of(mu, std, act):
         return (-0.5 * ((act - mu) / std).square() - std.log() - 0.5 * math.log(2 * math.pi)).sum(-1)
@@ -120,7 +120,7 @@ def main():
                     learn[rows[g], g % 2] = 0
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
-            stat = torch.zeros(15, device=dev)
+            stat = torch.zeros(17, device=dev)
             with torch.no_grad():
                 for t in range(T):
                     o = env.obs()
@@ -137,9 +137,11 @@ def main():
                     if frozen is not None:
                         fo = o[rows, side[:, None].expand(G, ng)]
                         ea[rows, side[:, None].expand(G, ng)] = frozen.act(fo, sample=False)
-                    r, d, info = env.step(ea)
+                    buf["live"][t] = pack((~env.sim.beaten).float())   # a beaten robot has nothing to learn
+                    r, end, info = env.step(ea)
+                    d = info["decided"]
                     buf["rew"][t] = pack(r)
-                    buf["done"][t] = pack(d[:, None].float().expand(N, 2))
+                    buf["done"][t] = pack(info["over"].float())
                     main_d = d[:start].float()
                     stat[0] += main_d.sum()
                     stat[1] += (main_d * info["length"][:start]).sum()
@@ -155,7 +157,9 @@ def main():
                     stat[6] += (fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1)).sum()
                     stat[7] += (fd & fw.gather(-1, s_[..., None]).squeeze(-1)).sum()
                     stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
-                    env.reset(d)
+                    stat[15] += info["stood"][:start].sum()
+                    stat[16] += info["fell"][:start].sum()
+                    env.reset(end)
                 buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
                 adv = torch.zeros(T, P, B, device=dev)
                 g_ = 0
@@ -165,7 +169,7 @@ def main():
                     g_ = delta + a.gamma * 0.95 * nt * g_
                     adv[t] = g_
                 ret = adv + buf["val"][:T]
-                w = pack(learn)[None].expand(T, P, B)
+                w = pack(learn)[None] * buf["live"]
             t1 = time.time()
 
             flat = lambda x: x.transpose(0, 1).flatten(1, 2)
@@ -219,13 +223,13 @@ def main():
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
                        cuts=c[4] / e, **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
                        vs_past=c[6] / max(c[6] + c[7], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
-                       speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
+                       stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             if it % 10 == 0 or it <= it0 + 3:
                 print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f}  "
                       f"head {rec['beheaded']:.2f} half {rec['halved']:.2f} arms {rec['disarmed']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
-                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
+                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
             meta = dict(iter=it, steps=steps, lr=lr, rivals=P == 2, seconds=rec["seconds"])
             if it % a.save_every == 0 or it == it0 + 1:

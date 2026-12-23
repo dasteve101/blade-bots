@@ -109,7 +109,7 @@ async function newFight() {
       if (j) {
         result = { winner: j.winner, reason: j.reason, legs: j.legs, tick: frames.length - 1 };
         fight.sealed = true;                                // no more cutting after the bell
-        fight.power = j.lost.map((l) => (l ? 0.02 : 1));    // the beaten robot goes limp
+        fight.power = j.lost.map((l) => (l ? M.beaten : 1));    // the beaten robot goes limp
       }
     }
   } catch (e) {

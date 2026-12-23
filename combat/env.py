@@ -16,12 +16,16 @@ def to_frame(yaw_c, yaw_s, v):
     return torch.stack((yaw_c * x + yaw_s * y, -yaw_s * x + yaw_c * y, z), -1)
 
 
+AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the fight
+
+
 class FightEnv:
     def __init__(self, n, device, compile=True, max_seconds=20.0, down_limit=0.4, noise=1.0):
         self.sim = Sim(n, device, compile)
         self.n, self.device, self.noise = n, device, noise
         self.max_steps, self.down_limit = int(max_seconds / DT), down_limit
         self.t = torch.zeros(n, device=device)
+        self.after = torch.zeros(n, device=device)          # steps since the fight was decided
         self.prev_a = torch.zeros(n, 2, ACT, device=device)
         self.lost_parts = torch.zeros(n, 2, device=device)
         self.value = torch.tensor(VALUE, device=device)
@@ -92,8 +96,14 @@ class FightEnv:
         return lost, reason, timeout
 
     def step(self, act):
-        """act: (n, 2, CHUNK*19). Returns reward (n,2), done (n,), info."""
+        """act: (n, 2, CHUNK*19). Returns reward (n,2), end (n,), info.
+
+        A decided fight keeps running for AFTER_STEPS with the loser's motors cut, so
+        the winner learns to stay standing. info["over"] (n,2) marks whose episode
+        finished on this step: the loser's when it loses, the winner's at the end.
+        """
         s = self.sim
+        after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
         gain = 0
         prev, rate = self.prev_a, 0
@@ -122,9 +132,22 @@ class FightEnv:
         feet_v = V[:, :, [7, 9], :2].square().sum(-1).clamp_min(1e-8).sqrt()
         slip = (feet_v * s.foot).clamp(0, 3).sum(-1)
 
+        winner = after[:, None] & ~s.beaten
+        fell = winner & ((s.down > self.down_limit) | (X[:, :, 0, 2] < -0.6))
+        self.after = torch.where(after, self.after + 1, self.after)
+        after_end = after & (fell.any(-1) | (self.after >= AFTER_STEPS))
+
         lost, reason, timeout = self.judge()
-        done = lost.any(-1) | timeout
+        fresh = ~after
+        lost, timeout = lost & fresh[:, None], timeout & fresh
+        reason = torch.where(fresh, reason, 0)
+        decided = lost.any(-1) | timeout
         won = lost.flip(1) & ~lost
+        goes_on = won.any(-1)                               # someone is left to stay standing
+        end = after_end | (decided & ~goes_on)
+        over = lost | end[:, None]
+        s.sealed = after | goes_on
+        s.beaten = s.beaten | (lost & goes_on[:, None])
 
         # Standing around must not pay: reward closing in, and stepping while doing so.
         far = (dist > 1.5).float()
@@ -136,13 +159,19 @@ class FightEnv:
                   - 4.0 * lost.float()
                   + won.float() * torch.where(reason[:, None] <= 3, 5.0, 2.5 + 2.5 * maimed.flip(1))
                   - 5.0 * timeout.float()[:, None])
-        info = dict(won=won, reason=reason, length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
+        # after the win: stand upright and calm
+        calm = (0.05 * up.clamp(0, 1) - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
+                - 0.008 * rate - 0.05 * buried - 0.004 * slip - 4.0 * fell.float())
+        reward = torch.where(after[:, None], calm * winner, reward)
+        info = dict(won=won, reason=reason, decided=decided, over=over,
+                    stood=after_end & ~fell.any(-1), fell=fell.any(-1), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
                     dist=dist[:, 0], events=events)
-        return reward, done, info
+        return reward, end, info
 
     def reset(self, mask):
         self.sim.reset(mask, self.noise)
         self.t = torch.where(mask, 0.0, self.t)
+        self.after = torch.where(mask, 0.0, self.after)
         m = mask[:, None]
         self.prev_a = torch.where(m[..., None], 0.0, self.prev_a)
         # parts already missing at the start do not count as cut off in this fight

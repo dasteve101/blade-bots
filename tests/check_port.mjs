@@ -7,10 +7,11 @@ const err = { obs: [], act: [], target: [], x: [], q: [], v: [], dmg: [], clash:
 const diff = (a, b) => { const f = [a].flat(9), g = [b].flat(9); if (f.length !== g.length) throw Error(`size ${f.length} vs ${g.length}`); return Math.max(...f.map((v, i) => Math.abs(v - g[i]))); };
 const bin = (s) => new Float32Array(new Uint8Array(readFileSync(`${dir}/${s}.bin`)).buffer);
 const brains = new CpuBrains(model.layers, [bin("red"), bin("blue")]);
-let maimed = 0, hits = 0, clashes = 0, n = 0, ms = 0;
+let after = 0, maimed = 0, hits = 0, clashes = 0, n = 0, ms = 0;
 for (const c of cases) for (let i = 0; i < c.obs.length; i++) {
   const f = new Fight(model);
   for (const k of Object.keys(c.before)) f[k] = structuredClone(c.before[k][i]);
+  f.power = f.beaten.map((b) => (b ? model.beaten : 1));
   const obs = [f.observe(0), f.observe(1)], act = await brains.act(obs), nt = f.free.length;
   err.obs.push(diff(obs.map((o) => [...o]), c.obs[i]));
   err.act.push(diff(act.map((a) => [...a]), c.act[i]));
@@ -20,6 +21,7 @@ for (const c of cases) for (let i = 0; i < c.obs.length; i++) {
   for (const k of ["x", "q", "v", "cut", "down", "foot"]) err[k].push(diff(f[k], c.after[k][i]));
   err.gone.push(diff([f.gone(0), f.gone(1)], c.gone[i]));
   err.dmg.push(diff(ev.dmg, c.dmg[i])); err.clash.push(diff(ev.clash, c.clash[i]));
+  after += c.before.sealed[i];
   maimed += c.before.cut[i].flat().some((v) => v >= 1);
   hits += c.dmg[i].some((d) => d > 0); clashes += c.clash[i] > 0;
 }
@@ -31,5 +33,5 @@ for (const [k, e] of Object.entries(err)) {
   bad += !ok;
   console.log(`${ok ? "PASS" : "FAIL"} ${k.padEnd(7)} median ${e[e.length >> 1].toExponential(1)}  p99 ${p99.toExponential(1)}  worst ${e.at(-1).toExponential(1)}`);
 }
-console.log(`${n} states, ${maimed} with missing parts, ${hits} with blade hits, ${clashes} with blade clashes; JS physics ${(ms / n).toFixed(2)} ms per tick`);
+console.log(`${n} states, ${maimed} with missing parts, ${after} after the win, ${hits} with blade hits, ${clashes} with blade clashes; JS physics ${(ms / n).toFixed(2)} ms per tick`);
 process.exit(bad ? 1 : 0);

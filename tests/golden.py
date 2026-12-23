@@ -20,7 +20,7 @@ brain = stack_fighters([(weights, 0), (weights, 1)], "cpu")
 for r, side in enumerate(("red", "blue")):
     (out / f"{side}.bin").write_bytes(brain_bytes(ck, r))
 cases = []
-snap = lambda: {k: getattr(s, k).tolist() for k in ("x", "q", "v", "w", "cut", "cool", "down", "foot", "target")}
+snap = lambda: {k: getattr(s, k).tolist() for k in ("x", "q", "v", "w", "cut", "cool", "down", "foot", "target", "beaten", "sealed")}
 with torch.no_grad():
     for step in range(75):
         # trained fighters plus noise, so states include real clashes and stumbles
