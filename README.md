@@ -49,8 +49,8 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   that wriggles has to be finished off. Crouching is fine. A fight lasts a minute at most, and in training a quick win
   pays more than a slow one. About a third of training fights are on
   smaller discs, and going over the edge costs most, so that they learn to push.
-- Robots start facing any way, and many lean by up to 45 degrees, so they have to find their balance and their opponent.
-  In training some also start lying down, and they can lie still for 10 seconds before they lose, so that they learn to
+- In training, and when watched at home, robots start facing any way and many lean by up to 45 degrees, so they have to
+  find their balance and their opponent. The published site starts them upright and face to face. In training some also start lying down, and they can lie still for 10 seconds before they lose, so that they learn to
   get up. In some training fights both start with one leg.
 
 ## How it works

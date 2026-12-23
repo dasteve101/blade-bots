@@ -100,7 +100,8 @@ def main():
     out = dist / "data" / "brains" / a.run
     shutil.rmtree(dist / "data", ignore_errors=True)
     out.mkdir(parents=True)
-    (dist / "data" / "model.json").write_text(model_json())
+    # published fights start upright and roughly face to face; any angle and leaning are for training and watching at home
+    (dist / "data" / "model.json").write_text(json.dumps(json.loads(model_json()) | dict(turned=0.0, tilted=0.0)))
     (dist / "data" / "state.json").write_text(json.dumps(st))
     for name in c:
         for i, side in enumerate(("red", "blue")):
