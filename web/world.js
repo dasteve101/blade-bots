@@ -151,6 +151,8 @@ export function buildWorld(R, renderer) {
   under.position.z = -2;
   scene.add(under);
   const base = new THREE.Mesh(new THREE.CircleGeometry(R * 0.4, 64), under.material);
+  const bp = base.geometry.attributes.position, buv = base.geometry.attributes.uv;
+  for (let i = 0; i < bp.count; i++) buv.setXY(i, bp.getX(i) / 5 / 9, bp.getY(i) / 5);   // undo the 9 repeats around the side
   base.position.z = -4;
   scene.add(base);
 
