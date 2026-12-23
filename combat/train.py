@@ -71,6 +71,7 @@ def main():
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--entropy", type=float, default=0.0005)
+    ap.add_argument("--kl", type=float, default=0.02, help="how far behaviour may move in one generation (KL divergence)")
     ap.add_argument("--std-end", type=float, default=0.16, help="final exploration noise")
     ap.add_argument("--std-decay", type=float, default=300, help="million samples over which noise shrinks")
     ap.add_argument("--save-every", type=int, default=50)
@@ -270,13 +271,13 @@ def main():
                         kls.append((((ratio - 1) - lr_) * ww).sum() / P)
                         vls.append(vl.detach() / P)
                 kl = torch.stack(kls[-a.minibatches:]).mean().item()
-                if kl > 0.02:
+                if kl > a.kl:
                     lr = max(lr / 1.5, 2e-5)
-                elif kl < 0.006:
+                elif kl < 0.3 * a.kl:
                     lr = min(lr * 1.2, 1e-3)
                 for gr in opt.param_groups:
                     gr["lr"] = lr
-                if kl > 0.04:
+                if kl > 2 * a.kl:
                     break
             if not math.isfinite(kl):
                 raise SystemExit("training diverged (non-finite KL); latest checkpoint is intact")
