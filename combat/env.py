@@ -3,7 +3,7 @@ import torch
 from .sim import (Sim, ACT, ARENA_R, CHUNK, DOWN_SECONDS, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
 
 ACT_DIM = ACT * CHUNK
-OBS_DIM = 277
+OBS_DIM = 289
 DT = TICK * CHUNK
 REASONS = ["none", "beheaded", "halved", "disarmed", "ringout", "knockdown", "timeout"]
 # Reward for cutting each part all the way off, paid as the cut deepens. The other robot
@@ -83,6 +83,8 @@ class FightEnv:
         ang = qvec2(qmul(qconj(qp), qc)) * jhas
         jv = qrot(qconj(qp), W[:, :, s.jch] - W[:, :, s.jpar]) * jhas
         cen = one(-org)
+        fore = [3, 5]                                       # the forearms carry the blades
+        swing = V[:, :, fore] + cross(W[:, :, fore], tip - X[:, :, fore])       # how each blade's tip moves
         edge = arena.view(-1, 1, 1) - org.square().sum(-1, keepdim=True).clamp_min(1e-8).sqrt()
         parts = [
             f(loc(X) * has), 0.2 * f(vec(V) * has), f(ang), 0.1 * f(jv),                     # 30 30 27 27
@@ -96,7 +98,8 @@ class FightEnv:
             target,                                                               # 19
             (X[:, :, :1, 2]), (opp(X)[:, :, 0, :1] * 0 + dot(one(opp(X)[:, :, 0] - org), one(opp(X)[:, :, 0] - org)).clamp(1e-8, 36).sqrt()),
             opp(X)[:, :, :1, 2], opp(cen[..., :1] * 0 + edge).clamp(-1, 2),       # 4
-            cut, opp(cut), gone[..., 2:], opp(gone)[..., 2:]                      # 36
+            cut, opp(cut), gone[..., 2:], opp(gone)[..., 2:],                     # 36
+            0.2 * f(vec(swing) * arm), 0.2 * f(vec(opp(swing)) * opp(arm)),       # 12
         ]
         return torch.cat(parts, -1).clamp(-10, 10)
 

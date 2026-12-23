@@ -178,7 +178,7 @@ t.small, t.practice, t.odd_start = 1.0, 0.0, 0.0
 e.reset(torch.ones(512, dtype=torch.bool, device=dev))
 out = t.x[:, [0, NB], :2].norm(dim=-1)
 room = (t.arena[:, None] - out).min().item()
-eq = [k for k in range(277) if torch.allclose(e.obs()[..., k], (t.arena[:, None] - out).clamp(-1, 2), atol=1e-4)]
+eq = [k for k in range(e.obs().shape[-1]) if torch.allclose(e.obs()[..., k], (t.arena[:, None] - out).clamp(-1, 2), atol=1e-4)]
 check("robots start inside small discs and see the edge", room > 0.75 and len(eq) >= 1 and t.arena.min() < 2 and t.arena.max() > 7,
       f"radius {t.arena.min():.1f}..{t.arena.max():.1f} m, least room {room:.2f} m, input {eq}")
 t.arena[:256], t.arena[256:] = 2.5, ARENA_R
@@ -288,6 +288,25 @@ for i in range(7):
     met |= s.tick(s.adef.expand(n, 2, ACT))["clash"] > 0
 check("blades never pass through each other", met.float().mean() > 0.98 and wrong.float().mean() < 0.02,
       f"{met.float().mean():.0%} met at 5 to 45 m/s, {wrong.float().mean():.1%} ended on the wrong side")
+
+# 14. blade velocity: the last 12 inputs match how the tips really move when only the forearms do
+e = FightEnv(256, dev, compile=False)
+t = e.sim
+for i in range(12):
+    e.step(1.5 * torch.randn(256, 2, ACT * S.CHUNK, device=dev))
+arms, eps, o0, x0, q0 = [3, 5, NB + 3, NB + 5], 1e-3, e.obs(), t.x.clone(), t.q.clone()
+at = list(range(123, 129)) + list(range(195, 201))          # where the inputs hold the tips: its own, then the opponent's
+seen = []
+for way in (-eps, eps):
+    turn = way * t.w[:, arms] / 2
+    size = turn.norm(dim=-1, keepdim=True).clamp_min(1e-9)
+    t.x, t.q = x0.clone(), q0.clone()
+    t.x[:, arms] += way * t.v[:, arms]
+    t.q[:, arms] = S.qmul(torch.cat((size.cos(), turn / size * size.sin()), -1), q0[:, arms])
+    seen.append(e.obs()[..., at])
+off = (0.2 * (seen[1] - seen[0]) / (2 * eps) - o0[..., -12:]).abs() * (o0[..., at].abs() < 5.9)
+check("each robot sees how fast and which way all four blade tips move", off.max() < 0.01 and o0[..., -12:].abs().max() > 0.5,
+      f"tips at up to {5 * o0[..., -12:].abs().max():.0f} m/s, largest error {5 * off.max():.3f} m/s")
 
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

@@ -414,6 +414,11 @@ export class Fight {
     const d = loc(X(you, 0));
     o.push(X(me, 0)[2], Math.sqrt(clamp(dot(d, d), 1e-8, 36)), X(you, 0)[2], edge(you));
     put(this.cut[me]); put(this.cut[you]); put(gone[me].slice(2)); put(gone[you].slice(2));
+    // how each blade's tip moves
+    for (const r of [me, you]) for (const i of [0, 1]) {
+      const b = [3, 5][i], k = r * NB + b;
+      put(has(r, b, vec(add(this.v[k], cross(this.w[k], sub(blade(r, i, 1), this.x[k]))))), 0.2);
+    }
     return Float32Array.from(o, (e) => clamp(e, -10, 10));
   }
 

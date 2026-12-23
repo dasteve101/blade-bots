@@ -72,14 +72,23 @@ class Brains(nn.Module):
         return mu + self.std() * torch.randn_like(mu) if sample else mu
 
 
+def widen(t, dim, value=0.0):
+    """Room for the inputs added since t was saved; new inputs always go at the end."""
+    more = list(t.shape)
+    more[dim] = OBS_DIM - t.shape[dim]
+    return torch.cat((t, torch.zeros_like(t[:1, :1, :1]).expand(more) + value), dim) if more[dim] else t
+
+
 def grow(state):
-    """Give brains saved with fewer extra layers the missing ones, as zeros: they act exactly as before."""
+    """Give brains saved with fewer extra layers or inputs the missing ones, as zeros: they act exactly as before."""
     state = dict(state)
     p, n = state["log_std"].shape[0], HIDDEN[-1]
     for net in ("actor", "critic"):
         for l in range(EXTRA):
             state.setdefault(f"{net}.rw.{l}", state["mean"].new_zeros(p, n, n))
             state.setdefault(f"{net}.rb.{l}", state["mean"].new_zeros(p, 1, n))
+        state[f"{net}.w.0"] = widen(state[f"{net}.w.0"], 1)
+    state["mean"], state["var"] = widen(state["mean"], 2), widen(state["var"], 2, 1.0)      # new inputs come at a scale near 1
     return state
 
 
@@ -90,10 +99,13 @@ def grow_opt(opt, brains):
     extra = lambda k: int(k.split(".")[-1]) if ".rw." in k or ".rb." in k else -1
     had = EXTRA - (len(names) - len(group["params"])) // 4      # each has weights and biases, in actor and critic
     old = [i for i, k in enumerate(names) if extra(k) < had]
-    if len(group["params"]) == len(names):
-        return opt
     assert len(group["params"]) == len(old)
-    return dict(state={new: opt["state"][k] for k, new in zip(group["params"], old) if k in opt["state"]},
+    state = {new: dict(opt["state"][k]) for k, new in zip(group["params"], old) if k in opt["state"]}
+    for i, s in state.items():
+        if names[i].endswith(".w.0") and s["exp_avg"].shape[1] < OBS_DIM:     # new inputs learn at the pace of the others
+            s["exp_avg"] = widen(s["exp_avg"], 1)
+            s["exp_avg_sq"] = widen(s["exp_avg_sq"], 1, s["exp_avg_sq"].mean(1, keepdim=True))
+    return dict(state=state,
                 param_groups=[dict(group, params=list(range(len(names))))])
 
 
