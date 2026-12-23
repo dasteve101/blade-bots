@@ -312,8 +312,9 @@ class Sim:
         self.q[..., 0] = 1
         self.cut, self.cool, self.down = z(2, 10), z(2, 2), z(2)
         self.foot = z(2, 2)
-        # training harness: an upward pull on fallen robots, as a fraction of their weight
-        self.assist_max, self.assist = 0.0, z(2)
+        # get-up practice: which robots started part way through a move, and how far down
+        # the list of moments, from nearly up to flat on the floor, starts are drawn
+        self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), 0.05
         self.odd_start, self.practice = ODD_START, PRACTICE
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
         self.sealed = torch.zeros(n, dtype=torch.bool, device=device)      # fight decided, no more cutting
@@ -357,7 +358,12 @@ class Sim:
         return x, q, t
 
     def add_moves(self, bank):
-        """Half of all awkward starts will be moments from these get-up moves (see getup.py)."""
+        """Most awkward starts will be poses from these ways up (see getup.py)."""
+        x, q = bank["x"], bank["q"]
+        head = (x[:, 1] + qrot(q[:, 1], self.head_loc.cpu().view(1, 3).expand(len(x), 3)))[:, 2]
+        up = head + x[:, 0, 2]
+        order = up.argsort(descending=True)                 # nearly up first, flat on the floor last
+        bank = {k: v[order] for k, v in bank.items()}
         for name, k in (("odd_x", "x"), ("odd_q", "q"), ("odd_v", "v"), ("odd_w", "w"), ("odd_t", "t")):
             setattr(self, name, torch.cat((getattr(self, name)[:self.n_odd], bank[k].to(self.device))))
 
@@ -380,8 +386,10 @@ class Sim:
         pick = torch.randint(0, self.n_odd, (n, 2), device=d)
         moves = torch.zeros_like(odd)
         if len(self.odd_x) > self.n_odd:
-            moves = torch.rand(n, 2, device=d) < 0.5
-            pick = torch.where(moves, torch.randint(self.n_odd, len(self.odd_x), (n, 2), device=d), pick)
+            moves = odd & (torch.rand(n, 2, device=d) < 0.7)
+            pick = torch.where(moves, self.n_odd + (torch.rand(n, 2, device=d) * self.reach
+                                                          * (len(self.odd_x) - self.n_odd - 1)).long(), pick)
+        self.mid_move = torch.where(mask.view(n, 1), moves, self.mid_move)
         o_ = odd[..., None, None]
         x = qrot(qy, torch.where(o_, self.odd_x[pick], self.stand_x))
         x = x + torch.cat((pos, o[..., None]), -1)[:, :, None]
@@ -397,8 +405,6 @@ class Sim:
         self.cool = torch.where(m, 0.0, self.cool)
         m = mask.view(n, 1)
         self.beaten = self.beaten & ~m
-        self.assist = torch.where(m, self.assist_max * (0.7 + 0.3 * torch.rand(n, 2, device=d))
-                                  * (torch.rand(n, 2, device=d) > torch.where(moves, 0.5, 0.15)), self.assist)      # some always go without
         self.sealed = self.sealed & ~mask
         # In training some robots start already maimed, to learn to cope with it.
         # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin
@@ -594,12 +600,6 @@ class Sim:
         gon = torch.ones(n, 2, self.ng, dtype=torch.bool, device=self.device)
         gon[..., -len(_LOOSE):] = gone[..., self.loose] > 0
         gon = gon.view(n, 2 * self.ng, 1)
-        if self.assist_max > 0:
-            tall = ((self.head()[..., 2] - 0.15) / 1.45).clamp(0, 1)
-            # from the moment it is down until it stands, easing off near full height
-            pull = self.assist * ((0.97 - tall) / 0.12).clamp(0, 1) * (self.down > 0) * ~self.beaten * (x[:, [0, NB], 2] > 0)
-            v = v.clone()
-            v[:, [1, NB + 1], 2] += pull * (sum(MASS) / MASS[1] * GRAV * TICK)
         pairs = self._bp(x, q, capon)
         pon = (torch.gather(capon[:, 0], 1, torch.div(pairs, NC, rounding_mode="floor"))
                * torch.gather(capon[:, 1], 1, pairs % NC)) > 0

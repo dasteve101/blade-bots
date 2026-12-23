@@ -19,7 +19,6 @@ from .policy import Brains, actor_params, stack_fighters
 
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
-ASSIST = 0.9         # get-up harness at the start, as a share of body weight: enough to lift a limp robot
 
 
 def save(path, brains, opt, meta):
@@ -41,6 +40,7 @@ def main():
     ap.add_argument("--minutes", type=float, default=0, help="stop after this long (0 = until Ctrl-C)")
     ap.add_argument("--rivals", action="store_true", help="separate red and blue networks")
     ap.add_argument("--spread", type=float, default=0.3, help="size of an untrained brain's random commands")
+    ap.add_argument("--practice", type=float, default=None, help="share of fights that are get-up practice")
     ap.add_argument("--bound", type=float, default=0.03, help="pull on commands beyond the joint range")
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--lr", type=float, default=3e-4)
@@ -63,12 +63,12 @@ def main():
     latest = out / "latest.pt"
 
     P = 2 if a.rivals else 1
-    it0, steps, lr, opt_state, assist, lesson = 0, 0, a.lr, None, ASSIST, 1
+    it0, steps, lr, opt_state, reach, lesson = 0, 0, a.lr, None, 0.05, 1
     brains = Brains(P, a.spread).to(dev)
     if latest.exists() and not a.fresh:
         ck = torch.load(latest, map_location=dev, weights_only=True)
         it0, steps, lr = ck["meta"]["iter"], ck["meta"]["steps"], ck["meta"]["lr"]
-        assist = ck["meta"].get("assist", ASSIST)
+        reach = ck["meta"].get("reach", 0.05)
         lesson = ck["meta"].get("lesson", 1)
         sd = ck["brains"]
         P0 = sd["log_std"].shape[0]
@@ -90,14 +90,16 @@ def main():
     moves = Path("runs/getup_moves.pt")
     if moves.exists():
         env.sim.add_moves(torch.load(moves, weights_only=True))
+    if a.practice is not None:
+        env.sim.practice = a.practice
     full_rules = env.down_limit, env.sim.odd_start, env.sim.practice
 
     def set_lesson(n):
-        """1: stay on your feet. 2: fight. 3: the real rules, awkward starts and the get-up harness."""
+        """1: stay on your feet. 2: fight. 3: the real rules, awkward starts and getting up."""
         env.down_limit, env.sim.odd_start, env.sim.practice = full_rules if n == 3 else (FIRST_FALL, 0.0, 0.0)
-        env.sim.assist_max = assist if n == 3 else 0.0
         env.poise = 0.12 if n == 1 else 0.0
     set_lesson(lesson)
+    env.sim.reach = reach
     falls, cuts = 1.0, 0.0                              # running share of fights lost by falling, parts cut per fight
     env.t = torch.randint(0, env.max_steps // 2, (N,), device=dev).float()
 
@@ -107,7 +109,7 @@ def main():
     if it0 == 0:                                        # keep the untouched random brain as generation 0
         o = env.obs().transpose(0, 1)
         brains.update_norm(o if P == 2 else o.flatten(0, 1).unsqueeze(0))
-        save(out / "ckpt_000000.pt", brains, None, dict(iter=0, steps=0, lr=lr, lesson=1, assist=assist, rivals=P == 2))
+        save(out / "ckpt_000000.pt", brains, None, dict(iter=0, steps=0, lr=lr, lesson=1, reach=env.sim.reach, rivals=P == 2))
     pool = sorted(out.glob("ckpt_*.pt"))
     frozen = None
     start = N - G * ng
@@ -132,7 +134,7 @@ def main():
     def logp_of(mu, std, act):
         return (-0.5 * ((act - mu) / std).square() - std.log() - 0.5 * math.log(2 * math.pi)).sum(-1)
 
-    trend = 0.33                                        # running success rate of helped robots
+    trend = 0.30                                        # running share of get-up practice that succeeds
     log = open(out / "metrics.jsonl", "a")
     t_start = time.time()
     it = it0
@@ -185,10 +187,8 @@ def main():
                     stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
                     stat[15] += info["stood"][:start].sum()
                     stat[16] += info["fell"][:start].sum()
-                    solo = env.sim.assist < 0.1
-                    for k, key in ((17, "rose"), (19, "counted")):
+                    for k, key in ((17, "rose"), (18, "made"), (19, "counted"), (20, "tried")):
                         stat[k] += info[key][:start].sum()
-                        stat[k + 1] += (info[key] & solo)[:start].sum()
                     env.reset(end)
                 buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
                 adv = torch.zeros(T, P, B, device=dev)
@@ -253,16 +253,14 @@ def main():
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
                        cuts=c[4] / e, **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
                        vs_past=c[6] / max(c[6] + c[7], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
-                       rises=c[17] / max(c[17] + c[19], 1), solo=c[18] / max(c[18] + c[20], 1), assist=env.sim.assist_max, stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
+                       rises=c[17] / max(c[17] + c[19], 1), finish=c[18] / max(c[20], 1), reach=env.sim.reach, stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             if it % 10 == 0 or it <= it0 + 3:
                 print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f}  "
                       f"head {rec['beheaded']:.2f} half {rec['halved']:.2f} arms {rec['disarmed']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
-                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} solo {rec['solo']:.2f} assist {rec['assist']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
+                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} finish {rec['finish']:.2f} reach {rec['reach']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
-            # loosen the harness as they get better at rising
-            helped = c[17] - c[18] + c[19] - c[20]
             if lesson < 3 and c[0] > 50:
                 falls += 0.1 * (rec["knockdown"] - falls)
                 cuts += 0.1 * (float(c[4] / c[0]) - cuts)
@@ -270,14 +268,10 @@ def main():
                     lesson += 1
                     set_lesson(lesson)
                     print(f"generation {it}: lesson {lesson}, " + ("fighting" if lesson == 2 else "getting up"), flush=True)
-            elif lesson == 3 and helped >= 30:
-                trend += 0.1 * ((c[17] - c[18]) / helped - trend)
-                if trend > 0.45:
-                    env.sim.assist_max = max(0.0, env.sim.assist_max - 0.003)
-                elif trend < 0.2:
-                    env.sim.assist_max = min(ASSIST, env.sim.assist_max + 0.003)
-            assist = env.sim.assist_max if lesson == 3 else assist
-            meta = dict(iter=it, steps=steps, lr=lr, lesson=lesson, assist=assist, rivals=P == 2, seconds=rec["seconds"])
+            elif lesson == 3 and c[20] >= 30:              # start practice lower as they manage to finish
+                trend += 0.2 * (rec["finish"] - trend)
+                env.sim.reach = min(1.0, max(0.05, env.sim.reach + 0.015 * ((trend > 0.4) - (trend < 0.2))))
+            meta = dict(iter=it, steps=steps, lr=lr, lesson=lesson, reach=env.sim.reach, rivals=P == 2, seconds=rec["seconds"])
             if it % a.save_every == 0 or it == 1:
                 f = out / f"ckpt_{it:06d}.pt"
                 save(f, brains, None, meta)
@@ -288,7 +282,7 @@ def main():
     except KeyboardInterrupt:
         print("stopping")
     if it > it0:
-        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, lesson=lesson, assist=assist, rivals=P == 2))
+        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, lesson=lesson, reach=env.sim.reach, rivals=P == 2))
         print(f"saved {latest}")
 
 

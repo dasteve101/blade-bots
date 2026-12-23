@@ -1,21 +1,22 @@
-"""Evolve ways of getting up, and keep snapshots from along the way.
+"""Evolve ways of lying down gently, and keep calm poses from along the way.
 
-Balancing half way up is easy to practise only if you ever get half way up. An
-evolutionary search (cross-entropy over joint-target keyframes) finds get-up moves
-from several lying poses; training then starts some fights at random moments of
-those moves. Only the starting poses come from here: every action the fighters
-take is still their own, learned by RL.
+Getting up is easiest to learn backwards: first from a slight crouch, then from a
+deep one, from sitting, and at last from flat on the floor. An evolutionary search
+(cross-entropy over joint-target keyframes) finds slow ways down to the back, front
+and either side; training starts some robots in poses from those, at rest. Only the
+starting poses come from here: every action the fighters take is still their own,
+learned by RL.
 
     ./run.sh getup          writes runs/getup_moves.pt (a few minutes)
 """
-import math
 import time
 from pathlib import Path
 import torch
-from .sim import Sim, ACT, NB, qmul, qrot
+from .sim import Sim, ACT, qrot
 
-N, KEYS, TICKS, ROUNDS, EVERY, KEEP = 2048, 11, 210, 26, 6, 1024
+N, KEYS, TICKS, ROUNDS, EVERY, KEEP = 2048, 12, 270, 30, 4, 1500
 FILE = Path("runs/getup_moves.pt")
+WAYS = dict(back=(0, 1.), front=(0, -1.), left=(1, -1.), right=(1, 1.))   # which trunk axis ends up pointing up
 
 
 @torch.no_grad()
@@ -24,67 +25,62 @@ def main():
     torch.cuda.set_per_process_memory_fraction(0.12, 0)
     torch.manual_seed(0)
     s = Sim(N, d)
-    h = math.pi / 4
-    lying = dict(back=(math.cos(h), 0, -math.sin(h), 0), front=(math.cos(h), 0, math.sin(h), 0),
-                 left=(math.cos(h), -math.sin(h), 0, 0), right=(math.cos(h), math.sin(h), 0, 0))
-    lying = {k: (s.stand_x, s.stand_q, torch.tensor(v, device=d)) for k, v in lying.items()}
-    low = (s.odd_x[:, 1, 2] < 0.45).nonzero()[:4, 0].tolist()       # and four random sprawls
-    lying |= {f"sprawl {i}": (s.odd_x[j], s.odd_q[j], torch.tensor([1., 0, 0, 0], device=d)) for i, j in enumerate(low)}
-    names, bank = list(lying), {k: [] for k in ("x", "q", "v", "w", "t")}
+    names, bank = list(WAYS), {k: [] for k in ("x", "q", "t")}
     rest = s.action_to_target(torch.zeros(N, 2, ACT, device=d))
+    s.reset(torch.ones(N, dtype=torch.bool, device=d), 0.0)
+    X0 = s.robots()[0][:, :, 0]
+    # everybody starts from the same spot, well apart
+    s.x = (s.x.view(N, 2, -1, 3) - X0[:, :, None] * s.x.new_tensor([1, 1, 0.])).flatten(1, 2)
+    s.x[:, :10, 0] -= 3.5
+    s.x[:, 10:, 0] += 3.5
+    s.x[:], s.q[:] = s.x[:1].clone(), s.q[:1].clone()
+    s.v, s.w, s.cut = s.v * 0, s.w * 0, s.cut * 0
+    for _ in range(20):
+        s.tick(rest)
+    snap = {k: getattr(s, k).clone() for k in ("x", "q", "v", "w", "cut", "cool", "down", "foot", "target", "beaten", "sealed")}
     for a in range(0, len(names), 2):
         pair, t0 = names[a:a + 2], time.time()
-        s.reset(torch.ones(N, dtype=torch.bool, device=d), 0.0)
-        xs, qs = [], []
-        for r, name in enumerate(pair):
-            x, q, turn = lying[name]
-            x = qrot(turn.expand(NB, 4), x.view(NB, 3) - x.view(NB, 3).mean(0))
-            x[:, 2] += 0.9
-            x[:, 0] += 7 * r - 3.5
-            xs.append(x)
-            qs.append(qmul(turn.expand(NB, 4), q.view(NB, 4)))
-        s.x, s.q = torch.cat(xs).expand(N, -1, -1).clone(), torch.cat(qs).expand(N, -1, -1).clone()
-        s.v, s.w, s.cut = s.v * 0, s.w * 0, s.cut * 0
-        for _ in range(100):
-            s.tick(rest)
-        snap = {k: getattr(s, k).clone() for k in ("x", "q", "v", "w", "cut", "cool", "down", "foot", "target", "beaten", "sealed")}
-        mu, sd = torch.zeros(2, KEYS, ACT, device=d), torch.full((2, KEYS, ACT), 0.7, device=d)
+        axis = torch.stack([torch.eye(3, device=d)[WAYS[n][0]] * WAYS[n][1] for n in pair])
+        mu, sd = torch.zeros(2, KEYS, ACT, device=d), torch.full((2, KEYS, ACT), 0.5, device=d)
         for it in range(ROUNDS):
             g = mu + sd * torch.randn(N, 2, KEYS, ACT, device=d)
+            g[:, :, 0] = 0
             for k, v in snap.items():
                 setattr(s, k, v.clone())
-            score, stood, film = torch.zeros(N, 2, device=d), torch.zeros(N, 2, device=d), []
+            score, film = torch.zeros(N, 2, device=d), []
             for i in range(TICKS):
                 u = i / (TICKS - 1) * (KEYS - 1)
                 k = min(int(u), KEYS - 2)
-                if it == ROUNDS - 1 and i % EVERY == 0:
-                    film.append((*s.robots(), s.target))
                 s.tick(s.action_to_target((g[:, :, k] * (1 - u + k) + g[:, :, k + 1] * (u - k)).clamp(-1, 1)))
-                X, _, V, _ = s.robots()
-                head, hips = s.head()[..., 2], X[:, :, 0, 2]
-                late = i / TICKS + 3 * (i > TICKS - 40)
-                # up and steady: no pay for leaping
-                score += late * (head.clamp(max=1.6) + hips.clamp(max=0.95) - 0.5 * (head - 1.7).clamp_min(0)
-                                 - 0.05 * V[:, :, 1].square().sum(-1).clamp(max=20))
-                stood += (i >= TICKS - 25) * ((head > 1.35) & (head < 1.75) & (hips > 0.75))
-            best = score.nan_to_num(-1e9).topk(48, 0).indices
+                X, Q, V, W = s.robots()
+                head = s.head()[..., 2]
+                want = 1.6 - 1.4 * min(1.0, i / (TICKS - 40))
+                lie = qrot(Q[:, :, 1], axis.expand(N, 2, 3))[..., 2]
+                speed = V.square().sum(-1).mean(-1).clamp(max=25)
+                score -= (head - want).abs() + 0.5 * speed - 0.5 * (i > TICKS - 50) * lie
+                if it == ROUNDS - 1 and i % EVERY == 0:
+                    film.append((X, Q, s.target, V.norm(dim=-1).amax(-1), head))
+            best = score.nan_to_num(-1e9).topk(256 if it == ROUNDS - 1 else 48, 0).indices
             for r in (0, 1):
-                e = g[best[:, r], r]
+                e = g[best[:48, r], r]
                 mu[r], sd[r] = 0.2 * mu[r] + 0.8 * e.mean(0), (0.2 * sd[r] + 0.8 * e.std(0)).clamp_min(0.05)
         for r, name in enumerate(pair):
-            good = (stood[:, r] >= 24).nonzero()[:, 0]
-            print(f"{name}: {len(good)} of {N} tries end standing ({time.time() - t0:.0f} s)", flush=True)
-            if len(good) < 40:
-                continue
-            e, f = good[torch.randint(len(good), (KEEP,), device=d)], torch.randint(len(film), (KEEP,), device=d)
-            X, Q, V, W, Tg = (torch.stack([m[c][:, r] for m in film])[f, e] for c in range(5))
-            X = X - torch.cat((X[:, :1, :2], torch.zeros_like(X[:, :1, :1])), -1)
-            for k, v in zip(bank, (X, Q, V, W, Tg)):
+            X, Q, Tg, sp, head = (torch.stack([m[c][best[:, r], r] for m in film]).flatten(0, 1) for c in range(5))
+            calm = (sp < 1.5) & ~((head > 1.35) & (X[:, 0, 2] > 0.75))
+            # spread the picks evenly over height, so no stage of the way down is rare
+            band = (head / 0.15).long()
+            share = calm.float() / torch.bincount(band[calm], minlength=int(band.max()) + 1).clamp_min(1)[band]
+            e = torch.multinomial(share, KEEP, replacement=True)
+            print(f"{name}: average miss {-score[best[:48, r], r].mean() / TICKS:.2f}, calm poses by head height (0.15 m steps) "
+                  f"{torch.bincount(band[calm]).tolist()} ({time.time() - t0:.0f} s)", flush=True)
+            X = X[e] - torch.cat((X[e, :1, :2], torch.zeros_like(X[e, :1, :1])), -1)
+            for k, v in zip(bank, (X, Q[e], Tg[e])):
                 bank[k].append(v.cpu())
     bank = {k: torch.cat(v) for k, v in bank.items()}
     assert all(torch.isfinite(v).all() for v in bank.values())
-    torch.save(bank, FILE)
-    print(f"{len(bank['x'])} snapshots in {FILE}")
+    bank["v"] = bank["w"] = torch.zeros_like(bank["x"])
+    torch.save({k: v.clone() for k, v in bank.items()}, FILE)
+    print(f"{len(bank['x'])} poses in {FILE}")
 
 
 if __name__ == "__main__":

@@ -166,7 +166,7 @@ class FightEnv:
         far = (dist > 1.5).float()
         ready = (tall > 0.7).float()                        # first get up, then go
         one_foot = (s.foot.sum(-1) == 1).float() * (close > 0.2)
-        reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.03 * (1 - tall)
+        reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.08 * (1 - tall)
                   + far * ready * (0.10 * close.clamp(-1, 1.2) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
                   + gain - 0.7 * gain.flip(1)
                   - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
@@ -174,11 +174,13 @@ class FightEnv:
                   + won.float() * torch.where(reason[:, None] <= 3, 5.0, 2.5 + 2.5 * maimed.flip(1))
                   - 5.0 * timeout.float()[:, None])
         # after the win: stand upright and calm
-        calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.03 * (1 - tall) - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
+        calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.08 * (1 - tall) - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)
                 - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready - 4.0 * fell.float())
         reward = torch.where(after[:, None], calm * winner, reward)
         info = dict(won=won, reason=reason, decided=decided, over=over,
                     stood=after_end & (winner & (s.down == 0)).any(-1), fell=after_end & ~(winner & (s.down == 0)).any(-1),
+                    # robots that started part way up: are they standing 2.5 s in?
+                    tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & (tall > 0.8) & ~s.beaten,
                     rose=(was_down > 0.5) & (s.down == 0) & ~s.beaten,
                     counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
                     dist=dist[:, 0], events=events)
