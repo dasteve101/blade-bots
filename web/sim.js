@@ -269,7 +269,7 @@ export class Fight {
       mv[2] = 0;
       const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
       const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt))), M.mu_ground * ln);
-      gs.push({ b, r, P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
+      gs.push({ b, r, ln, p: g.p, rad: g.rad, held: mul(td, -lt), P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
     });
     for (const { b, r, P } of gs) {
       const p = mul(P, 1 / gc[b]);
@@ -309,6 +309,25 @@ export class Fight {
       x[a] = mad(x[a], P, -im[a]); x[b] = mad(x[b], P, im[b]);
       q[a] = qapply(q[a], mul(symMul(Sa, cross(ra, P)), -1));
       q[b] = qapply(q[b], symMul(Sb, cross(rb, P)));
+    }
+
+    // the joints have just dragged the feet along, so grip again with what is left of the same grip
+    for (let k = 0; k < M.grips; k++) {
+      for (const g of gs) {
+        const b = g.b, r = qrot(q[b], g.p), mv = sub(add(x[b], r), add(x0[b], qrot(q0[b], g.p)));
+        mv[2] = 0; r[2] -= g.rad;
+        const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
+        const want = mad(g.held, td, -ml / (im[b] + dot(rt, symMul(S[b], rt))));
+        const most = Math.min(1, (M.mu_ground * g.ln) / Math.sqrt(Math.max(1e-20, dot(want, want)))), held = mul(want, most);
+        g.P = mul(sub(held, g.held), 1 / gc[b]);
+        g.r = r; g.held = held;
+      }
+      for (let i = 0; i < n; i++) dth[i] = [0, 0, 0];
+      for (const { b, r, P } of gs) {
+        x[b] = mad(x[b], P, im[b]);
+        dth[b] = add(dth[b], symMul(S[b], cross(r, P)));
+      }
+      for (let i = 0; i < n; i++) q[i] = qapply(q[i], dth[i]);
     }
 
     for (let i = 0; i < n; i++) {

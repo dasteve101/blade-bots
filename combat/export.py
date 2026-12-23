@@ -35,7 +35,7 @@ def model_json():
         stand_x=s.stand_x.tolist(), stand_q=s.stand_q.tolist(),
         arena=S.ARENA_R, tick=S.TICK, substeps=S.SUBSTEPS, h=S.H, chunk=S.CHUNK, grav=S.GRAV,
         parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP, beaten=S.BEATEN, down_seconds=S.DOWN_SECONDS, rise=S.RISE, odd_show=S.ODD_SHOW,
-        mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, kpairs=S.KPAIRS,
+        mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, grips=S.GRIPS, kpairs=S.KPAIRS,
         smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, stab=dict(speed=S.STAB_SPEED, tip=S.STAB_TIP, line=S.STAB_LINE, limb=S.STAB_LIMB, core=S.STAB_CORE), hit_cooldown=S.HIT_COOLDOWN,
         layers=[OBS_DIM, *HIDDEN, *[f"+{HIDDEN[-1]}"] * EXTRA, ACT_DIM]        # "+": adds to its input
         ))

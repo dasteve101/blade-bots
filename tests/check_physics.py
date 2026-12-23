@@ -316,5 +316,29 @@ want = [5 * (math.exp(-at / 20) - math.exp(-.75)) / (math.exp(-.75) - math.exp(-
 check("a win pays more the sooner it comes, a loss costs the same", max(abs(a - b) for a, b in zip(extra, want)) < 1e-3
       and max(abs(p[1] - pay[15.0][1]).item() for p in pay.values()) < 1e-3, f"extra {[round(v, 2) for v in extra]} at {list(pay)} s, loser {pay[1.0][1].item():.2f}")
 
+# 16. grip: planted feet stay put when pushed sideways, and never hold harder than the weight on them allows
+ways = torch.arange(64, device=dev) * 2 * math.pi / 64          # pushed in every direction
+flat = torch.stack((ways.cos(), ways.sin(), 0 * ways), -1).unsqueeze(1)
+planted = lambda t: (t.x[:, t.gbody] + qrot(t.q[:, t.gbody], t.gloc.expand(64, -1, -1))).view(64, 2, t.ng, 3)[:, :, :8, :2]
+speed = lambda t: (t.robots()[2] * m).sum(2) / m.sum()
+slid, grip = {}, {}
+for push, S.MU_GROUND in ((0.2, 1.0), (0.5, 0.05)):             # on the real floor, then on ice
+    t = Sim(64, dev, compile=False)
+    t.reset(all_, noise=0.0)
+    for i in range(12):
+        t.tick(t.adef.expand(64, 2, ACT))
+    down = t.grav
+    t.grav = down + push * GRAV * H * flat
+    a, v0 = planted(t), speed(t)
+    for i in range(12):
+        t.tick(t.adef.expand(64, 2, ACT))
+    slid[push] = (planted(t) - a).norm(dim=-1).mean().item() / (12 * TICK)
+    gain = speed(t) - v0                                        # what the floor gave is what the push and the weight do not explain
+    side_ = (push * GRAV * 12 * TICK * flat - gain)[..., :2].norm(dim=-1)
+    grip[push] = (side_ / (gain[..., 2] + GRAV * 12 * TICK)).max().item()
+check("feet hold against a push of a fifth of the weight", slid[0.2] < 0.03, f"they slid at {slid[0.2]:.3f} m/s")
+S.MU_GROUND = 1.0
+check("on ice they slide, held by no more than its grip", slid[0.5] > 0.1 and 0.04 < grip[0.5] < 0.055, f"slid at {slid[0.5]:.2f} m/s, grip {grip[0.5]:.3f} of the weight carried, limit 0.05")
+
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))

@@ -29,6 +29,7 @@ CHUNK = 2           # the policy emits this many ticks of joint targets at once
 GRAV = 9.81
 MU_GROUND = 1.0
 MU_BODY = 0.3
+GRIPS = 2           # times per substep the floor grips again after the joints have moved
 KPAIRS = 8          # robot-vs-robot contacts tracked per env, besides the four pairs of blades
 SMOOTH = 0.35        # joint targets ease toward the command, so jitter is no weapon
 HIT_SPEED = 3.5     # m/s below which a blade does nothing
@@ -672,6 +673,25 @@ class Sim:
             x = x.index_copy(1, a, xa - ma * P).index_copy(1, b, xb + mb * P)
             q = q.index_copy(1, a, qapply(qa, -sym_mul(Sa, cross(ra, P)))) \
                 .index_copy(1, b, qapply(qb, sym_mul(Sb, cross(rb, P))))
+
+        # The joints have just dragged the feet along, so grip again, with what is left of
+        # the same grip: sideways force never exceeds MU_GROUND times the force on the floor.
+        held = -lt * td
+        for _ in range(GRIPS):
+            gx, gq = x[:, self.gbody], q[:, self.gbody]
+            r = qrot(gq, self.gloc.expand(n, -1, -1))
+            mv = (gx + r - prev) * self.grav.new_tensor([1., 1., 0.])
+            r = r - up * self.grad
+            ml = mv.square().sum(-1, keepdim=True).clamp_min(1e-14).sqrt()
+            td = mv / ml
+            rt = cross(r, td)
+            want = held - td * ml / (gim + dot(rt, sym_mul(gI, rt)))
+            size = want.square().sum(-1, keepdim=True).clamp_min(1e-20).sqrt()
+            want = want * (MU_GROUND * ln / size).clamp(max=1)
+            P = (want - held) / cnt[:, self.gbody]
+            held = want
+            x = x.index_add(1, self.gbody, gim * P)
+            q = qapply(q, torch.zeros_like(x).index_add(1, self.gbody, sym_mul(gI, cross(r, P))))
 
         v = ((x - x0) / H).clamp(-25, 25) * 0.9998
         w = (qvec2(qmul(q, qconj(q0))) / H).clamp(-45, 45) * 0.9995
