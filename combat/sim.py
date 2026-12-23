@@ -33,6 +33,7 @@ HIT_SPEED = 3.5     # m/s below which a blade does nothing
 # from a lower speed, and deepest in the head and trunk; slashes are best for limbs.
 STAB_SPEED, STAB_TIP, STAB_LINE = 2.0, 0.15, 0.7
 STAB_LIMB, STAB_CORE = (2., 12.), (4., 16.)     # cut per m/s above STAB_SPEED, and most per hit
+STAB_SHOVE = 5.0    # push in N s per unit of cut, on the struck body and back on the attacker
 HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
 KICK_SPEED = 1.5    # m/s at which a shin or foot must drive into the other robot to count as a kick
 KICK_COOLDOWN = 1.0 # seconds before the next kick counts
@@ -305,6 +306,7 @@ class Sim:
         self.crad = T([c[3] for c in _CAPS])
         self.cdmg = T([c[4] for c in _CAPS])
         self.cpart = L(CAP_PART)
+        self.mass = T(MASS)
         self.cdir = self.cb - self.ca                       # capsule axes; a blade's runs from hand to point
         self.cdir = self.cdir / self.cdir.norm(dim=-1, keepdim=True)
         core = self.cpart <= 1
@@ -657,6 +659,19 @@ class Sim:
         self.kick_cool = torch.where(kick > 0, KICK_COOLDOWN, (self.kick_cool - TICK).clamp_min(0))
         before = self.cut
         self.cut = before.scatter_add(2, part.flip(1), dmg.flip(1)).clamp(max=1)
+
+        # a stab shoves its victim along the blade, and the attacker equally the other way
+        body = self.cbody[bestc].view(n, 2, 2)
+        shove = STAB_SHOVE * best * bests.view(n, 2, 2) * (dmg > 0) * (self.mass[body] / MASS[1]).clamp(max=1)
+        hand, tip = self.blades()
+        push = (shove / BLADE_LEN).unsqueeze(-1) * (tip - hand)                     # (n, attacker, blade, 3)
+        far = body + NB * torch.tensor([1, 0], device=self.device).view(1, 2, 1)
+        near = torch.tensor([1, NB + 1], device=self.device).view(1, 2, 1).expand(n, 2, 2)
+        dv = torch.zeros_like(v)
+        for b, sign in ((far, 1.0), (near, -1.0)):
+            b = b.reshape(n, 4, 1)
+            dv = dv.scatter_add(1, b.expand(n, 4, 3), sign * push.view(n, 4, 3) / self.mass[b % NB])
+        self.v = v + dv
 
         head = self.head()
         X = x.view(n, 2, NB, 3)

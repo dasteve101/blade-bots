@@ -206,7 +206,7 @@ export class Fight {
         const along = dot(rel, dir) * (ab ? 1 : -1), miss = sub(sub(at, x[body]), qrot(q[body], blade.q)), [gain, most] = part <= 1 ? M.stab.core : M.stab.limb;
         const stab = dot(miss, miss) < M.stab.tip ** 2 && along > M.stab.line * speed ? Math.min(Math.max(0, along - M.stab.speed) * gain, most) : 0;
         const s = Math.max(slash, stab) * Math.max(A.dmg, B.dmg);
-        if (s > ev.best[slot]) { ev.stab[slot] = +(stab > slash); ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = part; }
+        if (s > ev.best[slot]) { ev.stab[slot] = +(stab > slash); ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = part; ev.body[slot] = ab ? b : a; }
       }
     }
     for (const { a, b, ra, rb, P } of hits) {
@@ -289,7 +289,7 @@ export class Fight {
       this.free.forEach(([j, k], i) => (r[j][k] = t[i]));
       return r;
     });
-    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], stab: [0, 0, 0, 0], severed: [] };
+    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], body: [0, 0, 0, 0], stab: [0, 0, 0, 0], severed: [] };
     const gone = [this.gone(0), this.gone(1)], pairs = this.pickPairs(gone);
     for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, gone, ev);
     this.foot = ev.foot.map((f, r) => f.map((v, k) => (gone[r][[7, 9][k]] ? 0 : v)));
@@ -302,6 +302,14 @@ export class Fight {
       } else this.cool[r][k] = Math.max(0, this.cool[r][k] - T);
     }
     if (this.sealed) dmg.fill(0);                           // the fight is already decided
+    // a stab shoves its victim along the blade, and the attacker equally the other way
+    dmg.forEach((d, s) => {
+      if (d <= 0 || !ev.stab[s]) return;
+      const c = this.caps[s & 1], arm = c.b + (s >> 1) * this.NB, far = ev.body[s], near = (s >> 1) * this.NB + 1, m = (b) => M.mass[b % this.NB];
+      const ax = qrot(this.q[arm], sub(c.q, c.p)), push = mul(ax, (M.stab.shove * ev.best[s] * Math.min(1, m(far) / M.mass[1])) / Math.sqrt(dot(ax, ax)));
+      this.v[far] = mad(this.v[far], push, 1 / m(far));
+      this.v[near] = mad(this.v[near], push, -1 / m(near));
+    });
     dmg.forEach((d, s) => {
       const r = 1 - (s >> 1), p = ev.part[s], was = this.cut[r][p];
       if (d <= 0) return;

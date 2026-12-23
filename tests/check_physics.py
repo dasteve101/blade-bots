@@ -146,5 +146,25 @@ def poke(sideways, part):
 check("a stab runs deep where an edge at the same speed does not", n >= 0.9 and none == 0 and deep > 3 * edge and deep < 0.2,
       f"trunk cut {deep:.3f} by the point ({n:.2f} stabs) against {edge:.3f} edge on")
 
+# 10. a stab shoves the victim back, and the push is equal and opposite
+from combat import sim as S
+def shove(strength):
+    old, S.STAB_SHOVE = S.STAB_SHOVE, strength
+    torch.manual_seed(5)                                    # same headings both times
+    s.reset(all_, noise=0.0)
+    hand, tip = (t[:, 0, 0] for t in s.blades())
+    way = (tip - hand) / (tip - hand).norm(dim=-1, keepdim=True)
+    s.x[:, NB:] += (tip + way * 0.22 - s.x[:, NB + 1])[:, None]
+    s.v[:, :NB] = 5.0 * way[:, None]
+    m = torch.tensor(MASS, device=dev).view(1, 1, NB, 1)
+    s.tick(s.adef.expand(64, 2, ACT))
+    p = (m * s.v.view(64, 2, NB, 3)).sum(2)
+    S.STAB_SHOVE = old
+    return (p * way[:, None]).sum(-1).mean(0), p.sum(1).mean(0)
+(p1, tot1), (p0, tot0) = shove(S.STAB_SHOVE), shove(0.0)
+speed = (p1 - p0)[1].item() / sum(MASS)
+check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.2 and (tot1 - tot0).abs().max() < 0.05,
+      f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
+
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))
