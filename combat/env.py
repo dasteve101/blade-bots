@@ -18,6 +18,7 @@ def to_frame(yaw_c, yaw_s, v):
 
 AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the fight
 
+RING_WIN = 10.0                                             # for putting the other robot over the edge; winning by cutting pays 5
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -190,7 +191,8 @@ class FightEnv:
                   + gain - 0.7 * gain.flip(1)
                   - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
                   - 4.0 * lost.float()
-                  + won.float() * torch.where(reason[:, None] <= 3, 5.0, 2.5 + 2.5 * maimed.flip(1))
+                  # cutting to win pays 5, over the edge twice that, a count on the floor less
+                  + won.float() * torch.where(reason[:, None] <= 3, 5.0, torch.where(reason[:, None] == 4, RING_WIN, 2.5 + 2.5 * maimed.flip(1)))
                   - 5.0 * timeout.float()[:, None])
         # after the win: stand upright and calm
         calm = (0.05 * up.clamp(0, 1) * tall + 3.0 * rise - 0.08 * (1 - tall) - 0.02 * V[:, :, 0].square().sum(-1).clamp_min(1e-8).sqrt().clamp(max=2)

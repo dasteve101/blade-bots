@@ -192,5 +192,23 @@ for i in range(40):
 low = t.x[:, 0, 2]
 check("past the edge of a small disc is thin air", low[:256].max() < 0 and low[256:].min() > 0.5, f"hips {low[:256].max():.2f} m against {low[256:].min():.2f} m on the full disc")
 
+# 12. winning over the edge pays twice what winning by cutting does
+def prize(how):
+    torch.manual_seed(5)
+    e = FightEnv(64, dev, compile=False)
+    e.sim.practice = e.sim.odd_start = 0.0
+    e.reset(torch.ones(64, dtype=torch.bool, device=dev))
+    e.sim.cut[:] = 0
+    e.t[:] = 1
+    if how == "edge":
+        e.sim.x[:, NB:, 2] -= 3
+    if how == "cut":
+        e.sim.cut[:, 1, 0] = 1
+    r, _, info = e.step(torch.zeros(64, 2, 2 * ACT, device=dev))
+    return r[:, 0].mean().item(), info["won"][:, 0].float().mean().item(), info["reason"].float().mean().item()
+edge, cut, none = prize("edge"), prize("cut"), prize("none")
+check("winning over the edge pays double", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and abs(edge[0] - cut[0] - 5) < 0.5 and abs(cut[0] - none[0] - 5) < 0.5,
+      f"edge {edge[0] - none[0]:.2f}, cutting {cut[0] - none[0]:.2f}")
+
 print("FAILED: " + ", ".join(fails) if fails else "all physics checks passed")
 sys.exit(bool(fails))
