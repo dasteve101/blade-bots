@@ -18,7 +18,7 @@ import torch
 
 from . import sim as S
 from .env import OBS_DIM, ACT_DIM
-from .policy import HIDDEN
+from .policy import EXTRA, HIDDEN, grow
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs"
@@ -36,16 +36,19 @@ def model_json():
         parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP, beaten=S.BEATEN, down_seconds=S.DOWN_SECONDS, odd_show=S.ODD_SHOW,
         mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, kpairs=S.KPAIRS,
         smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, stab=dict(speed=S.STAB_SPEED, tip=S.STAB_TIP, line=S.STAB_LINE, limb=S.STAB_LIMB, core=S.STAB_CORE), hit_cooldown=S.HIT_COOLDOWN,
-        layers=[OBS_DIM, *HIDDEN, ACT_DIM]))
+        layers=[OBS_DIM, *HIDDEN, *[f"+{HIDDEN[-1]}"] * EXTRA, ACT_DIM]        # "+": adds to its input
+        ))
 
 
 def brain_bytes(path, side):
     """mean, 1/std, then (weights, bias) per layer; weights are [input][output]."""
     b = torch.load(path, map_location="cpu", weights_only=True)["brains"]
+    b = grow(b)
     i = side % b["log_std"].shape[0]
     parts = [b["mean"][i], (b["var"][i] + 1e-4).rsqrt()]
-    for l in range(len(HIDDEN) + 1):
-        parts += [b[f"actor.w.{l}"][i], b[f"actor.b.{l}"][i]]
+    names = [("w", "b", l) for l in range(len(HIDDEN))] + [("rw", "rb", l) for l in range(EXTRA)] + [("w", "b", len(HIDDEN))]
+    for w, bias, l in names:
+        parts += [b[f"actor.{w}.{l}"][i], b[f"actor.{bias}.{l}"][i]]
     w = np.concatenate([p.numpy().astype("<f4").ravel() for p in parts])
     if not np.isfinite(w).all():
         raise ValueError(f"{path} contains broken weights")

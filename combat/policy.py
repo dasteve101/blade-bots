@@ -6,6 +6,7 @@ import torch.nn.functional as F
 from .env import OBS_DIM, ACT_DIM
 
 HIDDEN = (256, 256)
+EXTRA = 2       # further layers of the last width that add to what they are given: x + elu(W x + b)
 
 
 class StackedMLP(nn.Module):
@@ -20,12 +21,18 @@ class StackedMLP(nn.Module):
                 nn.init.orthogonal_(w[k], out_gain if i == len(sizes) - 2 else math.sqrt(2))
             self.w.append(nn.Parameter(w))
             self.b.append(nn.Parameter(torch.zeros(p, 1, b)))
+        # all zeros, so each starts out passing its input straight through
+        self.rw = nn.ParameterList(nn.Parameter(torch.zeros(p, a, a)) for _ in range(EXTRA))
+        self.rb = nn.ParameterList(nn.Parameter(torch.zeros(p, 1, a)) for _ in range(EXTRA))
 
     def forward(self, x):
         for i, (w, b) in enumerate(zip(self.w, self.b)):
+            if i == len(self.w) - 1:
+                for rw, rb in zip(self.rw, self.rb):
+                    x = x + F.elu(torch.baddbmm(rb, x, rw), inplace=True)
             x = torch.baddbmm(b, x, w)
             if i < len(self.w) - 1:
-                x = F.elu(x)
+                x = F.elu(x, inplace=True)
         return x
 
 
@@ -65,6 +72,29 @@ class Brains(nn.Module):
         return mu + self.std() * torch.randn_like(mu) if sample else mu
 
 
+def grow(state):
+    """Give brains saved before the extra layers existed those layers, as zeros: they act exactly as before."""
+    state = dict(state)
+    p, n = state["log_std"].shape[0], HIDDEN[-1]
+    for net in ("actor", "critic"):
+        for l in range(EXTRA):
+            state.setdefault(f"{net}.rw.{l}", state["mean"].new_zeros(p, n, n))
+            state.setdefault(f"{net}.rb.{l}", state["mean"].new_zeros(p, 1, n))
+    return state
+
+
+def grow_opt(opt, brains):
+    """Line up a smaller network's Adam state with today's parameters; the new ones start fresh."""
+    names = [k for k, _ in brains.named_parameters()]
+    old = [i for i, k in enumerate(names) if ".rw." not in k and ".rb." not in k]
+    group = opt["param_groups"][0]
+    if len(group["params"]) == len(names):
+        return opt
+    assert len(group["params"]) == len(old)
+    return dict(state={new: opt["state"][k] for k, new in zip(group["params"], old) if k in opt["state"]},
+                param_groups=[dict(group, params=list(range(len(names))))])
+
+
 def actor_params(state):
     return sum(v[0].numel() for k, v in state.items() if k.startswith("actor"))
 
@@ -72,6 +102,7 @@ def actor_params(state):
 def stack_fighters(picks, device):
     """picks: list of (state_dict, index) -> Brains holding one fighter each."""
     b = Brains(len(picks)).to(device)
+    picks = [(grow(s), i) for s, i in picks]
     out = {}
     for k in b.state_dict():
         out[k] = picks[0][0][k] if k == "count" else torch.stack([s[k][i % s[k].shape[0]] for s, i in picks])

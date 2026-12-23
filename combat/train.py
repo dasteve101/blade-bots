@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 
 from .env import FightEnv, OBS_DIM, ACT_DIM, REASONS
-from .policy import Brains, actor_params, stack_fighters
+from .policy import Brains, actor_params, stack_fighters, grow, grow_opt
 
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
@@ -70,7 +70,7 @@ def main():
         it0, steps, lr = ck["meta"]["iter"], ck["meta"]["steps"], ck["meta"]["lr"]
         reach = ck["meta"].get("reach", 0.05)
         lesson = ck["meta"].get("lesson", 1)
-        sd = ck["brains"]
+        sd = grow(ck["brains"])
         P0 = sd["log_std"].shape[0]
         if P0 == 2:
             P, brains = 2, Brains(2).to(dev)       # once forked, stay forked
@@ -82,7 +82,7 @@ def main():
         print(f"resumed at iteration {it0}, {steps/1e6:.0f}M steps")
     opt = torch.optim.Adam(brains.parameters(), lr=lr, eps=1e-5)
     if opt_state:
-        opt.load_state_dict(opt_state)
+        opt.load_state_dict(grow_opt(opt_state, brains))
     print(f"{P} brain(s), {actor_params(brains.state_dict())/1e3:.0f}k actor parameters each", flush=True)
 
     N, T = a.envs, a.horizon
