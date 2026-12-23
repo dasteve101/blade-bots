@@ -18,6 +18,8 @@ def to_frame(yaw_c, yaw_s, v):
 
 AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the fight
 
+STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
+
 
 class FightEnv:
     def __init__(self, n, device, compile=True, max_seconds=20.0, down_limit=DOWN_SECONDS, noise=1.0):
@@ -33,6 +35,12 @@ class FightEnv:
         self._obs = torch.compile(self._observe, dynamic=False) if compile else self._observe
         self.sim.reset(torch.ones(n, dtype=torch.bool, device=device), noise)
         self.tall = self.height()
+        self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
+        self.met = self.gap() < STRIKE + 0.5                # already within striking distance, or started there
+
+    def gap(self):
+        X = self.sim.robots()[0][:, :, 0, :2]
+        return (X[:, 1] - X[:, 0]).square().sum(-1).clamp_min(1e-6).sqrt()
 
     def height(self):
         """0 flat on the floor .. 1 standing."""
@@ -165,11 +173,17 @@ class FightEnv:
         s.beaten = s.beaten | (lost & goes_on[:, None])
 
         # Standing around must not pay: reward closing in, and stepping while doing so.
-        far = (dist > 1.5).float()
+        far = (dist > STRIKE).float()
+        # and get there fast: on arrival, a one-off bonus for each robot's own average speed
+        self.ground = self.ground + close * DT * ~self.met[:, None]
+        arrive = (dist[:, 0] < STRIKE) & ~self.met & fresh
+        self.met = self.met | arrive
+        pace = self.ground / (self.t * DT).clamp_min(0.2)[:, None]
         ready = (tall > 0.7).float()                        # first get up, then go
         one_foot = (s.foot.sum(-1) == 1).float() * (close > 0.2)
         reward = (0.01 * up.clamp(0, 1) + self.poise * tall * up.clamp(0, 1) + 0.01 * face * ready + 3.0 * rise - 0.08 * (1 - tall)
-                  + far * ready * (0.10 * close.clamp(-1, 1.2) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
+                  + far * ready * (0.10 * close.clamp(-1, 4) + 0.02 * one_foot) - 0.02 * (dist - 1.3).clamp(0, 5)
+                  + 0.25 * pace.clamp(0, 4) * arrive[:, None] * (tall > 0.7)
                   + 0.04 * kick                               # a small nudge to use the legs: 0.2 at most
                   + gain - 0.7 * gain.flip(1)
                   - 0.008 * rate - 0.05 * buried * ready - 0.004 * slip * ready
@@ -186,12 +200,14 @@ class FightEnv:
                     tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & (tall > 0.8) & ~s.beaten,
                     rose=(was_down > 0.5) & (s.down == 0) & ~s.beaten,
                     counted=lost & (s.down > self.down_limit), length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
-                    kicks=kicks, dist=dist[:, 0], events=events)
+                    kicks=kicks, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
         return reward, end, info
 
     def reset(self, mask):
         self.sim.reset(mask, self.noise)
         self.t = torch.where(mask, 0.0, self.t)
+        self.ground = torch.where(mask[:, None], 0.0, self.ground)
+        self.met = torch.where(mask, self.gap() < STRIKE + 0.5, self.met)
         self.after = torch.where(mask, 0.0, self.after)
         self.tall = torch.where(mask[:, None], self.height(), self.tall)
         m = mask[:, None]
