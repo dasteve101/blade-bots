@@ -55,6 +55,7 @@ RISE = 4.0          # the count runs back this many times faster once only its f
 ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or lying down
 TILTED = 0.4        # chance in training that a robot standing up starts tilted, any way, by up to TILT_MOST
 TILT_MOST = 0.6     # rad; the fighters save nearly all of the first 0.2 and hardly any past 0.4
+ONE_LEG = 0.08      # share of training fights where both start with one leg, left or right
 PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
@@ -362,7 +363,7 @@ class Sim:
         # get-up practice: which robots started part way through a move, and how far down
         # the list of moments, from nearly up to flat on the floor, starts are drawn
         self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), 0.05
-        self.odd_start, self.practice, self.tilted = ODD_START, PRACTICE, 0.0
+        self.odd_start, self.practice, self.tilted, self.one_leg = ODD_START, PRACTICE, 0.0, 0.0
         self.tilt_x, self.tilt_q = self._tilted_stands(4096)
         self.steady = torch.zeros(n, 2, dtype=torch.bool, device=device)      # these always start whole and standing straight
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
@@ -480,6 +481,9 @@ class Sim:
         odds = self.tough.new_tensor([0, 0, .04, .06, .04, .06, .01, .02, .01, .02])
         maim = (torch.rand(n, 2, 10, device=d) < odds).float() * (noise >= 1) * ~self.steady[..., None]
         maim = maim * (maim[..., [3, 5]].sum(-1, keepdim=True) + maim[..., [2, 4]].sum(-1, keepdim=True) < 2)
+        hop = (torch.rand(n, device=d) < self.one_leg) & (noise >= 1) & ~practice & ~self.steady.any(-1)
+        leg = torch.nn.functional.one_hot(6 + 2 * torch.randint(0, 2, (n, 2), device=d), 10).float()      # a thigh, and so all below it
+        maim = torch.where(hop[:, None, None], leg, maim)
         self.cut = torch.where(mask.view(n, 1, 1), maim, self.cut)
         self.down = torch.where(m, 0.0, self.down)
 
