@@ -19,7 +19,8 @@ NJ = 9
 ACT = 19            # actuated degrees of freedom per robot
 
 ARENA_R = 8.0       # the real disc, always this size in the browser
-SMALL_R = 2.5       # in training some fights are on smaller discs, down to this, so that pushing pays
+SMALL_R = 1.7       # in training some fights are on smaller discs, down to this, so that pushing pays.
+                    # It is the least that fits the closest normal start, 1.6 m apart, with 0.9 m behind each
 SMALL_SHARE = 0.5   # share of training fights, get-up practice aside, on a disc of random size
 TICK = 1 / 60       # joint targets change at this rate
 SUBSTEPS = 8
@@ -416,7 +417,7 @@ class Sim:
         gap = torch.where(practice, 5 + 4 * torch.rand(n, device=d), gap)
         # a disc of random size for some fights; get-up practice keeps the full one
         some = (torch.rand(n, device=d) < self.small) & ~practice & (noise >= 1)
-        arena = torch.where(some, SMALL_R + (ARENA_R - SMALL_R) * torch.rand(n, device=d), ARENA_R)
+        arena = torch.where(some, SMALL_R + (ARENA_R - SMALL_R) * torch.rand(n, device=d) ** 2, ARENA_R)   # small ones more often
         self.arena = torch.where(mask, arena, self.arena)
         gap = torch.minimum(gap, 2 * (arena - 0.9))
         ang = torch.rand(n, device=d) * 2 * math.pi

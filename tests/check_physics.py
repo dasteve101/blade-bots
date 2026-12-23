@@ -179,7 +179,7 @@ e.reset(torch.ones(512, dtype=torch.bool, device=dev))
 out = t.x[:, [0, NB], :2].norm(dim=-1)
 room = (t.arena[:, None] - out).min().item()
 eq = [k for k in range(277) if torch.allclose(e.obs()[..., k], (t.arena[:, None] - out).clamp(-1, 2), atol=1e-4)]
-check("robots start inside small discs and see the edge", room > 0.5 and len(eq) >= 1 and t.arena.min() < 3 and t.arena.max() > 7,
+check("robots start inside small discs and see the edge", room > 0.75 and len(eq) >= 1 and t.arena.min() < 2 and t.arena.max() > 7,
       f"radius {t.arena.min():.1f}..{t.arena.max():.1f} m, least room {room:.2f} m, input {eq}")
 t.arena[:256], t.arena[256:] = 2.5, ARENA_R
 t.reset(torch.zeros(512, dtype=torch.bool, device=dev), 0.0)
