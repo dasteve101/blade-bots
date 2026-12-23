@@ -73,8 +73,14 @@ function segSeg(p1, q1, p2, q2) {
   return [mad(p1, d1, s), mad(p2, d2, t)];
 }
 
-// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down
-export const FRAME = 196, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194;
+// Two lines: which way and how far b passes a, where along each, and their common normal.
+function crossing([a0, a1], [b0, b1]) {
+  const a = sub(a1, a0), b = sub(b1, b0), r = sub(b0, a0), c = cross(a, b), cc = Math.max(1e-8, dot(c, c)), l = Math.sqrt(cc);
+  return [dot(r, c) / l, dot(cross(r, b), c) / cc, dot(cross(r, a), c) / cc, mul(c, 1 / l)];
+}
+
+// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down, 4 stab flags
+export const FRAME = 200, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194, STABS = 196;
 
 export class Fight {
   constructor(M) {
@@ -117,6 +123,7 @@ export class Fight {
       start[r] = odd ? odd.t : this.free.map(([j, k]) => M.joints[j].def[k]);
     }
     this.cut = [0, 1].map(() => new Array(10).fill(0)); this.heads = [null, null]; this.sealed = false; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.foot = [[0, 0], [0, 0]];
+    this.side = [0, 0, 0, 0];                               // which side of each other each pair of blades is on
     this.target = start;
     this.power = [1, 1];
     this.t = 0;
@@ -150,6 +157,16 @@ export class Fight {
     return g;
   }
 
+  // Is anything but the feet on the floor? Severed parts do not count.
+  onFloor(r) {
+    const ng = this.M.ground.length, gone = this.gone(r);
+    return this.ground.slice(r * ng + 8, (r + 1) * ng - this.M.loose.length).some((g) => {
+      if (gone[g.b % this.NB]) return false;
+      const p = add(this.x[g.b], qrot(this.q[g.b], g.p));
+      return p[2] - g.rad < 0.03 && p[2] > -0.25 && p[0] * p[0] + p[1] * p[1] < this.M.arena * this.M.arena;
+    });
+  }
+
   capWorld(i, r) {
     const c = this.caps[i], b = c.b + r * this.NB;
     return [add(this.x[b], qrot(this.q[b], c.p)), add(this.x[b], qrot(this.q[b], c.q))];
@@ -159,16 +176,32 @@ export class Fight {
     const n = this.caps.length, A = [], B = [], out = [];
     for (let i = 0; i < n; i++) { A.push(this.capWorld(i, 0)); B.push(this.capWorld(i, 1)); }
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-      if (gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) continue;
+      if ((i < 2 && j < 2) || gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) continue;
       const [p, q] = segSeg(...A[i], ...B[j]), d = sub(p, q);
       out.push([Math.sqrt(dot(d, d)) - this.caps[i].rad - this.caps[j].rad, i, j]);
     }
-    return out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs);
+    const blades = [0, 1, 2, 3].map((k) => [0, k >> 1, k & 1]);  // these can meet from far away within a tick
+    return [...blades, ...out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs)];
+  }
+
+  // Did red blade i and blue blade j jump through each other, or are they still on the wrong
+  // side? Then where they met, on each, and the direction back. See _substep in sim.py.
+  passed(i, j, old, cur, gone) {
+    const k = i * 2 + j, [g0, s0, t0, c0] = crossing(old[0][i], old[1][j]), [g1, s1, t1, c1] = crossing(cur[0][i], cur[1][j]);
+    let side = this.side[k] || Math.sign(g0);
+    const was = side * g0;
+    if (dot(c0, c1) < 0) side = -side;
+    const now = side * g1, part = was > 0 ? clamp(was / Math.max(1e-9, was - now), 0, 1) : 1;
+    const sa = s0 + (s1 - s0) * part, sb = t0 + (t1 - t0) * part;
+    const through = now < 0 && sa > 0 && sa < 1 && sb > 0 && sb < 1 && !gone[0][this.caps[i].b] && !gone[1][this.caps[j].b];
+    this.side[k] = through ? side : Math.sign(g1);
+    const at = ([p, q], s) => mad(p, sub(q, p), s);
+    return through && [at(cur[0][i], sa), at(cur[1][j], sb), mul(c1, -side)];
   }
 
   substep(rot, pairs, gone, ev) {
     const { M, x, q, v, w, im } = this, H = M.h, n = x.length, up = [0, 0, 1];
-    const x0 = x.slice(), q0 = q.slice(), S = [], dth = [];
+    const x0 = x.slice(), q0 = q.slice(), S = [], dth = [], blades = () => [0, 1].map((r) => [0, 1].map((i) => this.capWorld(i, r))), old = blades();
     for (let i = 0; i < n; i++) {
       v[i] = [v[i][0], v[i][1], v[i][2] - M.grav * H];
       let wl = qrot(qconj(q[i]), w[i]);
@@ -182,17 +215,22 @@ export class Fight {
     }
 
     // robot-vs-robot contacts (Jacobi: gather first, then apply)
-    const hits = [], cnt = new Array(n).fill(0);
+    const hits = [], cnt = new Array(n).fill(0), cur = blades();
     for (const [, i, j] of pairs) {
-      const [pa, pb] = segSeg(...this.capWorld(i, 0), ...this.capWorld(j, 1));
+      const steel = i < 2 && j < 2, through = steel && this.passed(i, j, old, cur, gone);
+      if (steel && (gone[0][this.caps[i].b] || gone[1][this.caps[j].b])) continue;
+      let [pa, pb] = segSeg(...this.capWorld(i, 0), ...this.capWorld(j, 1));
       const A = this.caps[i], B = this.caps[j], a = A.b, b = B.b + this.NB;
-      const d = sub(pa, pb), dist = Math.sqrt(Math.max(1e-10, dot(d, d))), depth = A.rad + B.rad - dist;
+      const d = sub(pa, pb), dist = Math.sqrt(Math.max(1e-10, dot(d, d)));
+      let depth = A.rad + B.rad - dist, nrm = mul(d, 1 / dist);
+      if (through) { [pa, pb, nrm] = through; depth = A.rad + B.rad - dot(sub(pa, pb), nrm); }
       if (depth <= 0) continue;
       cnt[a]++; cnt[b]++;
-      const nrm = mul(d, 1 / dist), ra = sub(pa, x[a]), rb = sub(pb, x[b]);
+      const ra = sub(pa, x[a]), rb = sub(pb, x[b]);
       const rel = sub(add(v[a], cross(w[a], ra)), add(v[b], cross(w[b], rb))), speed = Math.sqrt(dot(rel, rel));
       const resp = (u) => { const ca = cross(ra, u), cb = cross(rb, u); return im[a] + im[b] + dot(ca, symMul(S[a], ca)) + dot(cb, symMul(S[b], cb)); };
-      const lam = Math.min(depth, 6 * H) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
+      // overlap is undone gently, but a blade is also stopped dead by another blade
+      const lam = Math.min(depth, 6 * H + (steel ? Math.max(0, -dot(rel, nrm) * H) : 0)) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
       const sl = Math.sqrt(Math.max(1e-12, dot(slip, slip))), td = mul(slip, 1 / sl);
       const lt = Math.min((sl * H) / resp(td), M.mu_body * lam);
       hits.push({ a, b, ra, rb, P: mad(mul(nrm, lam), td, -lt) });
@@ -200,8 +238,13 @@ export class Fight {
       if (ab && bb) {
         if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }
       } else if (ab || bb) {
-        const slot = ab ? i : 2 + j, s = clamp(speed - M.hit_speed, 0, 12) * Math.max(A.dmg, B.dmg);
-        if (s > ev.best[slot]) { ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = this.partOf[ab ? j : i]; }
+        const slot = ab ? i : 2 + j, slash = clamp(speed - M.hit_speed, 0, 12), part = this.partOf[ab ? j : i];
+        // a stab: near the point, moving mostly along the blade
+        const [blade, body, at] = ab ? [A, a, pa] : [B, b, pb], ax = sub(blade.q, blade.p), dir = qrot(q[body], mul(ax, 1 / Math.sqrt(dot(ax, ax))));
+        const along = dot(rel, dir) * (ab ? 1 : -1), miss = sub(sub(at, x[body]), qrot(q[body], blade.q)), [gain, most] = part <= 1 ? M.stab.core : M.stab.limb;
+        const stab = dot(miss, miss) < M.stab.tip ** 2 && along > M.stab.line * speed ? Math.min(Math.max(0, along - M.stab.speed) * gain, most) : 0;
+        const s = Math.max(slash * Math.max(A.dmg, B.dmg), stab);
+        if (s > ev.best[slot]) { ev.stab[slot] = +(stab > slash); ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = part; ev.body[slot] = ab ? b : a; }
       }
     }
     for (const { a, b, ra, rb, P } of hits) {
@@ -284,7 +327,7 @@ export class Fight {
       this.free.forEach(([j, k], i) => (r[j][k] = t[i]));
       return r;
     });
-    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], severed: [] };
+    const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], body: [0, 0, 0, 0], stab: [0, 0, 0, 0], severed: [] };
     const gone = [this.gone(0), this.gone(1)], pairs = this.pickPairs(gone);
     for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, gone, ev);
     this.foot = ev.foot.map((f, r) => f.map((v, k) => (gone[r][[7, 9][k]] ? 0 : v)));
@@ -297,6 +340,14 @@ export class Fight {
       } else this.cool[r][k] = Math.max(0, this.cool[r][k] - T);
     }
     if (this.sealed) dmg.fill(0);                           // the fight is already decided
+    // a stab shoves its victim along the blade, and the attacker equally the other way
+    dmg.forEach((d, s) => {
+      if (d <= 0 || !ev.stab[s]) return;
+      const c = this.caps[s & 1], arm = c.b + (s >> 1) * this.NB, far = ev.body[s], near = (s >> 1) * this.NB + 1, m = (b) => M.mass[b % this.NB];
+      const ax = qrot(this.q[arm], sub(c.q, c.p)), push = mul(ax, ((ev.part[s] <= 1 ? M.stab.core : M.stab.limb)[2] * ev.best[s] * Math.min(1, m(far) / M.mass[1])) / Math.sqrt(dot(ax, ax)));
+      this.v[far] = mad(this.v[far], push, 1 / m(far));
+      this.v[near] = mad(this.v[near], push, -1 / m(near));
+    });
     dmg.forEach((d, s) => {
       const r = 1 - (s >> 1), p = ev.part[s], was = this.cut[r][p];
       if (d <= 0) return;
@@ -308,10 +359,9 @@ export class Fight {
     });
     this.heads.forEach((h) => h && this.moveHead(h));
     for (let r = 0; r < 2; r++) {
-      const o = r * this.NB, risen = this.head(r)[2] > 1.35 && this.x[o][2] > 0.75, low = this.x[o][2] < 0.5 || this.x[o + 1][2] < 0.75 || this.head(r)[2] < 0.9;
-      this.down[r] = low ? this.down[r] + T : risen ? 0 : this.down[r];
+      this.down[r] = this.onFloor(r) ? this.down[r] + T : Math.max(0, this.down[r] - M.rise * T);
     }
-    return { dmg, severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
+    return { dmg, stab: ev.stab.map((s, k) => (dmg[k] > 0 ? s : 0)), severed: ev.severed, pos: ev.pos, clash: ev.clash, clashPos: ev.clashPos };
   }
 
   // A severed head is only for show: it tumbles, bounces and rolls, and touches nothing.
@@ -391,6 +441,7 @@ export class Fight {
     ev.dmg.forEach((d, s) => f.set([d, ...ev.pos[s]], HITS + s * 4));
     f.set([ev.clash, ...ev.clashPos], CLASH);
     f.set(this.down, DOWN);
+    f.set(ev.stab, STABS);
     return f;
   }
 }

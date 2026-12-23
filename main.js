@@ -1,7 +1,7 @@
 import * as THREE from "three";
-import { buildWorld, buildRobot, Sparks, buildPost } from "./world.js";
+import { buildWorld, buildRobot, Sparks, Trails, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
-import { Fight, HEADS, CUTS, HITS, CLASH, DOWN } from "./sim.js";
+import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS } from "./sim.js";
 import { makeBrains } from "./brain.js";
 
 const $ = (id) => document.getElementById(id);
@@ -9,25 +9,27 @@ const M = await (await fetch("data/model.json")).json();
 
 const renderer = new THREE.WebGLRenderer({ canvas: $("view"), antialias: false });
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.BasicShadowMap;
-const { scene, flash, sky } = buildWorld(M.arena);
+renderer.shadowMap.type = THREE.PCFShadowMap;
+const { scene, flash, sky } = buildWorld(M.arena, renderer);
 const robots = [buildRobot(scene, M, "red"), buildRobot(scene, M, "blue")];
 const parts = robots.flatMap((r) => r.bodies.slice(0, 10)), heads = robots.map((r) => r.bodies[10]);
-const sparks = new Sparks(scene, M.arena);
+const sparks = new Sparks(scene, M.arena), trails = new Trails(scene, M);
 const post = buildPost();
 const hud = new Hud($("hud"));
 const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 200);
 camera.up.set(0, 0, 1);
 
-const LINES = [240, 360, 160];
+// lines of picture: standard and sharp; the status bar keeps its own chunky pixels
+const LINES = [480, 720], HUD_LINES = 240;
 let res = 0;
 function resize() {
   // in portrait, size by width instead so the status bar still fits
-  const aspect = innerWidth / innerHeight, h = Math.round(Math.max(LINES[res], LINES[res] / aspect)), w = Math.round(h * aspect);
+  const aspect = innerWidth / innerHeight, size = (n) => { const h = Math.round(Math.max(n, n / aspect)); return [Math.round(h * aspect), h]; };
+  const [w, h] = size(LINES[res]);
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
-  post.rt.setSize(w, h);
-  hud.size(w, h);
+  post.setSize(w, h);
+  hud.size(...size(HUD_LINES));
   camera.aspect = w / h;
   const side = Math.tan((25 * Math.PI) / 180);              // always see at least 50 degrees across
   camera.fov = Math.max(72, (Math.atan(side / camera.aspect) * 360) / Math.PI);
@@ -63,20 +65,22 @@ function clang(pos, power, metal) {
 }
 
 // ---- fight engine: physics and brains run here, a little ahead of playback --------
-const RULES = { seconds: 45, down: M.down_seconds, aftermath: 200 };
+const RULES = { seconds: 60, down: M.down_seconds, aftermath: 200 };
 const pick = { run: null, red: "latest", blue: "latest", gpu: true };
 let frames = [], head = 0, done = 0, over = false, result = null;
 let paused = false, speed = 1, names = ["", ""], notice = "LOADING", clashCool = 0, backend = "", session = 0;
 const score = { red: 0, blue: 0 };
 
+// "Latest" is the brain still in training, or in the published copy the newest one there
+const chosen = (side) => (pick[side] === "latest" && runs[pick.run]?.latest === false ? runs[pick.run].ckpts.at(-1) : pick[side]);
 async function loadBrain(side) {
-  const r = await fetch(`data/brains/${pick.run}/${pick[side]}.${side}.bin`);
+  const r = await fetch(`data/brains/${pick.run}/${chosen(side)}.${side}.bin`);
   if (!r.ok) throw new Error("NO FIGHTERS YET - TRAIN FIRST");
   return new Float32Array(await r.arrayBuffer());
 }
 const label = (c) => {
-  const n = pick[c] === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(pick[c].slice(5));
-  return n ? `GEN ${n}` : "";
+  const f = chosen(c), n = f === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(f.slice(5));
+  return Number.isFinite(n) ? `GEN ${n}` : "";
 };
 
 async function newFight() {
@@ -155,6 +159,7 @@ function effects(f, was) {
   for (let h = 0; h < 4; h++) {
     const o = HITS + h * 4, d = f[o] * 60;                  // share of a part cut through, as a strength
     if (d <= 0) continue;
+    if (f[STABS + h] && !(callout && head < callout.until)) callout = { text: `${h < 2 ? "RED" : "BLUE"} STABS`, color: h < 2 ? "#ff5038" : "#7098ff", until: head + 40 };
     hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
     sparks.burst(hitAt.x, hitAt.y, hitAt.z, 8 + Math.min(40, d * 2), [1, 0.62, 0.15], 2 + d * 0.08);
     for (let i = 0; i < 1 + d / 6; i++) sparks.stain(hitAt.x + Math.random() * 0.8 - 0.4, hitAt.y + Math.random() * 0.8 - 0.4);
@@ -297,10 +302,13 @@ async function loadState() {
   chart(runs[pick.run]?.metrics ?? []);
 }
 function fill(sel, opts, value) {
-  sel.replaceChildren(...opts.map(([v, t]) => new Option(t, v, false, v === value)));
+  // leave the list alone unless it really changed: rebuilding it closes it under the user's cursor
+  const same = opts.length === sel.options.length && opts.every(([v], i) => sel.options[i].value === v);
+  if (!same && (document.activeElement !== sel || !opts.some(([v]) => v === sel.value))) sel.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
+  if (sel.value !== value) sel.value = value;
 }
-$("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; loadState(); };
-for (const k of ["red", "blue"]) $(k).onchange = () => (pick[k] = $(k).value);
+$("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; $("run").blur(); score.red = score.blue = 0; newFight(); };
+for (const k of ["red", "blue"]) $(k).onchange = () => { pick[k] = $(k).value; $(k).blur(); score.red = score.blue = 0; newFight(); };
 $("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
 $("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
 function toggleMenu() {
@@ -327,6 +335,16 @@ function chart(rows) {
       ["knockdown", "going down"], ["ringout", "ring-out"], ["timeout", "time"]].map(([k, t]) => `${t} ${(last[k] * 100).toFixed(0)}%`).join(", ") + ".";
 }
 
+// ---- keep it smooth: a device that cannot manage the full picture gets a smaller one -----
+let slow = 0, seen = 0;
+function pace(dt) {
+  if (document.hidden || LINES[0] <= 300 || res) return;
+  seen++; slow += dt > 0.03;
+  if (seen < 90) return;
+  if (slow > 60) { LINES[0] = LINES[0] > 400 ? 360 : 300; resize(); }
+  seen = slow = 0;
+}
+
 // ---- main loop ------------------------------------------------------------------------------
 const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
 let then = performance.now(), endWait = 0, counted = null;
@@ -338,6 +356,7 @@ function loop(now) {
   if (frames.length) {
     head = Math.min(head + sdt * 60, frames.length - 1);
     pose(head);
+    trails.update(frames, head);
     showWounds(frames[Math.floor(head)]);
     while (done < Math.floor(head)) { done++; effects(frames[done], frames[done - 1]); }
     if (over && head >= frames.length - 1) {
@@ -353,8 +372,8 @@ function loop(now) {
   sky.position.copy(camera.position);
   renderer.setRenderTarget(post.rt);
   renderer.render(scene, camera);
-  renderer.setRenderTarget(null);
-  renderer.render(post.scene, post.cam);
+  post.render(renderer);
+  pace(dt);
 
   const cur = frames[Math.floor(head)];
   const tick = ended ? result.tick : head;
