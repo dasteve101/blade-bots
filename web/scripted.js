@@ -28,6 +28,7 @@ export function croucher(M, free, obs, t) {
       const J = M.joints[j], d = J.def[c], room = q[i] > d ? J.hi[c] - d : d - J.lo[c];
       out.push(clamp((q[i] - d) / Math.max(room, 1e-6), -1, 1));
     });
+    out.push(0, 0, 0, 0);                                   // it keeps its ankles locked
   }
   return Float32Array.from(out);
 }

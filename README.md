@@ -61,16 +61,16 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 |---|---|
 | `combat/sim.py` | Rigid-body physics for thousands of fights at once, in PyTorch |
 | `combat/env.py` | What a robot sees, the rules, the rewards |
-| `combat/policy.py` | The brains: 289 inputs, six layers of 256, 38 outputs (413k weights) |
+| `combat/policy.py` | The brains: 309 inputs, six layers of 256, 46 outputs (420k weights) |
 | `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
 | `combat/export.py`, `combat/serve.py` | Checkpoints to browser files |
 | `web/sim.js` | The same physics and rules for one fight, in JavaScript |
 | `web/brain.js` | Runs both brains in a WebGPU compute shader (CPU if unavailable) |
 | `web/world.js`, `web/hud.js`, `web/main.js` | Rendering, HUD, camera, playback |
 
-Each robot has 10 rigid bodies and 19 driven joint axes. Blades are part of the
-forearms and feet are part of the shins, so there are no wrists or ankles to
-learn. A brain sees the positions, joint angles and velocities of its own body,
+Each robot has 10 rigid bodies and 23 driven joint axes. Blades are part of the
+forearms, so there are no wrists to learn. Feet turn on ankles, which came at
+generation 15,000: fighters from before that keep theirs rigid. A brain sees the positions, joint angles and velocities of its own body,
 the opponent's body and blades, how deeply each part of both robots is cut,
 what is missing, and the edge of the disc. It
 runs 30 times a second and outputs a batch of two joint targets, one for each

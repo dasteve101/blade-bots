@@ -4,6 +4,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from .env import OBS_DIM, ACT_DIM
+from .sim import CHUNK
 
 HIDDEN = (256, 256)
 EXTRA = 4       # further layers of the last width that add to what they are given: x + elu(W x + b)
@@ -98,8 +99,17 @@ def widen(t, dim, value=0.0):
     return torch.cat((t, torch.zeros_like(t[:1, :1, :1]).expand(more) + value), dim) if more[dim] else t
 
 
+def more_moves(t, value=0.0):
+    """Room for the joints added since t was saved, at the end of each of the CHUNK moves in its last dimension."""
+    if t.shape[-1] == ACT_DIM:
+        return t
+    t = t.unflatten(-1, (CHUNK, -1))
+    return torch.cat((t, torch.zeros_like(t[..., :1]).expand(*t.shape[:-1], ACT_DIM // CHUNK - t.shape[-1]) + value), -1).flatten(-2)
+
+
 def grow(state):
-    """Give brains saved with fewer extra layers or inputs the missing ones, as zeros: they act exactly as before."""
+    """Give brains saved with fewer extra layers, inputs or joints the missing ones, as zeros: they act exactly as before,
+    and hold new joints at their middle (the bias of the last layer, which training moves like any other weight)."""
     state = dict(state)
     p, n = state["log_std"].shape[0], HIDDEN[-1]
     for net in ("actor", "critic"):
@@ -107,6 +117,10 @@ def grow(state):
             state.setdefault(f"{net}.rw.{l}", state["mean"].new_zeros(p, n, n))
             state.setdefault(f"{net}.rb.{l}", state["mean"].new_zeros(p, 1, n))
         state[f"{net}.w.0"] = widen(state[f"{net}.w.0"], 1)
+    last = len(HIDDEN)
+    for k in ("actor.w", "actor.b"):
+        state[f"{k}.{last}"] = more_moves(state[f"{k}.{last}"])
+    state["log_std"] = more_moves(state["log_std"], math.log(0.15))      # new joints start out trying small moves
     state["mean"], state["var"] = widen(state["mean"], 2), widen(state["var"], 2, 1.0)      # new inputs come at a scale near 1
     return state
 
@@ -124,8 +138,16 @@ def grow_opt(opt, brains):
         if names[i].endswith(".w.0") and s["exp_avg"].shape[1] < OBS_DIM:     # new inputs learn at the pace of the others
             s["exp_avg"] = widen(s["exp_avg"], 1)
             s["exp_avg_sq"] = widen(s["exp_avg_sq"], 1, s["exp_avg_sq"].mean(1, keepdim=True))
+        if names[i] in (f"actor.w.{len(HIDDEN)}", f"actor.b.{len(HIDDEN)}", "log_std") and s["exp_avg"].shape[-1] < ACT_DIM:
+            s["exp_avg"] = more_moves(s["exp_avg"])
+            s["exp_avg_sq"] = more_moves(s["exp_avg_sq"], s["exp_avg_sq"].mean(-1, keepdim=True)[..., None])
     return dict(state=state,
                 param_groups=[dict(group, params=list(range(len(names))))])
+
+
+def has_ankles(state):
+    """Whether these brains were saved by fighters that could turn their feet. The others keep theirs rigid."""
+    return state["log_std"].shape[-1] == ACT_DIM
 
 
 def actor_params(state):

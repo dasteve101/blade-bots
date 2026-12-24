@@ -269,6 +269,7 @@ export function buildRobot(scene, M, color) {
     box(HEAD, metal, -0.01, 0, 1.805, 0.13, 0.026, 0.05);
   }
 
+  const feet = [];
   const dir = new THREE.Vector3(M.tip[0] - M.hand[0], 0, M.tip[2] - M.hand[2]);
   const len = dir.length();
   dir.normalize();
@@ -300,9 +301,12 @@ export function buildRobot(scene, M, color) {
     ball(bs, dark, 0.004, yl, 0.50, 0.067);
     limb(bs, metal, 0, yl, 0.10, 0.48, [0.05, 0.05], [0.04, 0.04]);
     limb(bs, main, 0.012, yl, 0.16, 0.44, [0.047, 0.053], [0.042, 0.046]);
-    const foot = new THREE.Group();
+    ball(bs, dark, 0, yl, 0.08, 0.043);                      // the ankle, and the foot that turns on it
+    const ankle = new THREE.Group(), foot = new THREE.Group();
     foot.rotation.y = -M.foot_pitch;
-    put(bs, foot, 0, yl, 0.08);
+    put(bs, ankle, 0, yl, 0.08);
+    ankle.add(foot);
+    feet.push(ankle);
     const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.12, 0.05), dark);
     f1.position.set(0.05, 0, -0.055);
     const f2 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.06), main);
@@ -319,7 +323,7 @@ export function buildRobot(scene, M, color) {
   };
   wound(0, 1, HEAD, [0, 0, 1.56], 0.06);
   M.joints.forEach((J, j) => wound(j + 1, J.parent, J.child, J.anchor, [0.14, 0.085, 0.065, 0.085, 0.065, 0.09, 0.075, 0.09, 0.075][j]));
-  return { bodies, wounds };
+  return { bodies, wounds, feet };
 }
 
 // ---- blade trails -----------------------------------------------------------------

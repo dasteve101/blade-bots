@@ -125,7 +125,9 @@ def swing(kick):
         hit = (s.tick(s.action_to_target(a))["kick"] > 0).float()
         n = n + hit * (i < 50)                              # the shove takes longer to play out
     return ((s.x[:, NB] - p0) * u).sum(-1).mean().item(), n[:, 0].mean().item(), n[:, 1].mean().item()
+s.locked[:] = True                                          # the swing is timed for rigid feet
 (push, n, other), (still, none, _) = swing(True), swing(False)
+s.locked[:] = False
 check("a kick counts, once, for the kicker, and shoves", 0.9 <= n <= 1.1 and other == 0 and none == 0 and push > still + 0.05,
       f"{n:.2f} kicks, opponent moved {push:.2f} m against {still:.2f} m without")
 
@@ -149,7 +151,7 @@ check("lying still is counted, wriggling starts the count again", lay.median() >
       f"limp for 5.5 s: {lay.median():.1f} s; then thrashing {most[:, 0].median():.1f} s at most, still limp {most[:, 1].median():.1f} s")
 t.reset(all_, noise=0.0)
 flat = down.quantile(0.9).item()
-check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 6 and (E.FLOOR[0] + E.FLOOR[1] * flat) / (1 - E.GAMMA) < E.LOSS,
+check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 8 and (E.FLOOR[0] + E.FLOOR[1] * flat) / (1 - E.GAMMA) < E.LOSS,
       f"standing 0 parts touch, lying limp {down.median():.0f}, nine in ten at most {flat:.0f}: {(E.FLOOR[0] + E.FLOOR[1] * flat) / (1 - E.GAMMA):.1f} in the long run against {E.LOSS:.0f}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
@@ -298,8 +300,8 @@ f = Sim(64, dev, compile=False)
 f.practice = f.odd_start = 0.0
 f.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)
 stand = f.on_floor().mean().item()
-f.beaten[:, 0] = True                                      # red goes limp and collapses; blue holds its stance a moment
-for i in range(90):
+f.beaten[:, 0] = True                                      # red goes limp and collapses, to its knees first; blue holds its stance a moment
+for i in range(150):
     f.tick(f.adef.expand(64, 2, ACT))
 lying = f.on_floor()[:, 0].mean().item()
 f.cut[:, :, 3], f.cut[:, :, 5] = 1, 1
@@ -383,9 +385,9 @@ for way in (-eps, eps):
     t.x[:, arms] += way * t.v[:, arms]
     t.q[:, arms] = S.qmul(torch.cat((size.cos(), turn / size * size.sin()), -1), q0[:, arms])
     seen.append(e.obs()[..., at])
-off = (0.2 * (seen[1] - seen[0]) / (2 * eps) - o0[..., -12:]).abs() * (o0[..., at].abs() < 5.9)
-check("each robot sees how fast and which way all four blade tips move", off.max() < 0.01 and o0[..., -12:].abs().max() > 0.5,
-      f"tips at up to {5 * o0[..., -12:].abs().max():.0f} m/s, largest error {5 * off.max():.3f} m/s")
+off = (0.2 * (seen[1] - seen[0]) / (2 * eps) - o0[..., 277:289]).abs() * (o0[..., at].abs() < 5.9)
+check("each robot sees how fast and which way all four blade tips move", off.max() < 0.01 and o0[..., 277:289].abs().max() > 0.5,
+      f"tips at up to {5 * o0[..., 277:289].abs().max():.0f} m/s, largest error {5 * off.max():.3f} m/s")
 
 # 15. a quick win pays more, a slow one less, and the loser's side of it never depends on the time
 pay = {at: prize("cut", at)[0] - prize("none", at)[0] for at in (1.0, 5.0, 15.0, 30.0, 59.0)}

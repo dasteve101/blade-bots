@@ -6,8 +6,9 @@ joints are solved exactly per joint (3x3 systems) in three colours, contacts are
 solved Jacobi style. World is z-up; a robot at rest faces +x with +y to its left.
 Quaternions are (w, x, y, z).
 
-Blades are rigidly part of the forearms and feet are rigidly part of the shins,
-so there are no wrist or ankle joints to learn.
+Blades are rigidly part of the forearms, so there are no wrist joints to learn. Feet
+turn on ankles, but weigh nothing: their mass is in the shins. So a robot whose ankles
+are locked, as every fighter's were at first, moves exactly as if it had none.
 """
 import math
 import torch
@@ -16,7 +17,8 @@ BODY_NAMES = ["pelvis", "torso", "uarm_l", "farm_l", "uarm_r", "farm_r",
               "thigh_l", "shin_l", "thigh_r", "shin_r"]
 NB = 10
 NJ = 9
-ACT = 19            # actuated degrees of freedom per robot
+HINGES = 19         # actuated degrees of freedom of the joints between bodies, per robot
+ACT = HINGES + 4    # and of the ankles: left roll, left pitch, right roll, right pitch
 
 ARENA_R = 8.0       # the real disc, always this size in the browser
 SMALL_R = 1.7       # in training some fights are on smaller discs, down to this, so that pushing pays.
@@ -86,6 +88,12 @@ INERTIA = [[.10, .08, .10], [.45, .40, .25],
            [.12, .12, .035], [.085, .09, .025], [.12, .12, .035], [.085, .09, .025]]
 
 FOOT_PITCH = 0.2    # shin leans forward this much when the foot is flat
+ANKLE = [[0, .11, .08], [0, -.11, .08]]                      # rest-pose points the feet turn about
+SHINS = [7, 9]
+# Roll (about the length of the foot) and pitch (toes down is positive): range, stiffness, damping and most torque.
+ANKLE_LO, ANKLE_HI = [-.5, -.4], [.5, .7]
+ANKLE_KP, ANKLE_KD, ANKLE_TAU = [600., 1200.], [20., 40.], [150., 300.]
+TURN_MOST = 12.0    # rad/s, the fastest a foot turns by itself
 HAND = [0, .24, .87]
 BLADE_LEN = 0.80
 BLADE_TILT = 0.6    # blade tips forward of the forearm axis
@@ -313,8 +321,12 @@ class Sim:
         la, lb = anchor - com[pa], anchor - com[ch]
         free = self.jhi > self.jlo                       # (9,3) actuated axes
         self.act_idx = L([j * 3 + a for j in range(NJ) for a in range(3) if free[j, a]])
-        assert len(self.act_idx) == ACT
+        assert len(self.act_idx) == HINGES
         self.alo, self.ahi, self.adef = (t.flatten()[self.act_idx] for t in (self.jlo, self.jhi, self.jdef))
+        both_feet = lambda a: T(a * 2)
+        self.alo, self.ahi, self.adef = torch.cat((self.alo, both_feet(ANKLE_LO))), torch.cat((self.ahi, both_feet(ANKLE_HI))), torch.cat((self.adef, both_feet([0., 0.])))
+        self.ankle = T(ANKLE) - com[SHINS]
+        self.ankle_kp, self.ankle_kd, self.ankle_tau = T(ANKLE_KP), T(ANKLE_KD), T(ANKLE_TAU)
         self.jpar, self.jch = L(pa), L(ch)
         self.colors = []
         for c in COLORS:
@@ -377,6 +389,8 @@ class Sim:
         self.blade_a, self.blade_b = L([0, 0, 1, 1]), L([0, 1, 0, 1])
         self.small, self.arena = 0.0, torch.full((n,), ARENA_R, device=device)
         self.foot = z(2, 2)
+        self.bend, self.bendv = z(2, 2, 2), z(2, 2, 2)      # robot, left or right, roll and pitch: how each foot is turned, and how fast
+        self.locked = torch.zeros(n, 2, dtype=torch.bool, device=device)      # ankles held rigid, for fighters that never had any
         # get-up practice: which robots started part way through a move, and how far down
         # the list of moments, from nearly up to flat on the floor, starts are drawn
         self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), 0.05
@@ -416,7 +430,8 @@ class Sim:
         a = (torch.rand(m, ACT, device=d) * 2 - 1) * torch.rand(m, 1, device=d)
         t = self.action_to_target(a)
         rot = torch.zeros(m, NJ * 3, device=d)
-        rot[:, self.act_idx] = t
+        rot[:, self.act_idx] = t[:, :HINGES]
+        t[:, HINGES:] = 0                                   # feet start unturned
         ang, tilt = torch.rand(m, device=d) * 2 * math.pi, torch.rand(m, device=d) ** 1.5 * math.pi
         root = torch.stack((torch.cos(ang) * tilt, torch.sin(ang) * tilt, torch.zeros_like(ang)), -1)
         x, q = self.fk(rot.view(m, NJ, 3), torch.zeros(m, 3, device=d), qexp(root))
@@ -443,6 +458,8 @@ class Sim:
         up = head + x[:, 0, 2]
         order = up.argsort(descending=True)                 # nearly up first, flat on the floor last
         bank = {k: v[order] for k, v in bank.items()}
+        if bank["t"].shape[1] < ACT:                         # found before there were ankles
+            bank["t"] = torch.cat((bank["t"], bank["t"].new_zeros(len(x), ACT - HINGES)), 1)
         for name, k in (("odd_x", "x"), ("odd_q", "q"), ("odd_v", "v"), ("odd_w", "w"), ("odd_t", "t")):
             setattr(self, name, torch.cat((getattr(self, name)[:self.n_odd], bank[k].to(self.device))))
 
@@ -491,6 +508,7 @@ class Sim:
         self.w = torch.where(m, (qrot(qy, self.odd_w[pick]) * o_).flatten(1, 2), self.w)
         self.target = torch.where(m, torch.where(odd[..., None], self.odd_t[pick], self.adef), self.target)
         self.cool = torch.where(m, 0.0, self.cool)
+        self.bend, self.bendv = (torch.where(m[..., None], 0.0, t) for t in (self.bend, self.bendv))
         m = mask.view(n, 1)
         self.kick_cool = torch.where(m, 0.0, self.kick_cool)
         self.side = torch.where(m, 0.0, self.side)
@@ -522,18 +540,41 @@ class Sim:
         return torch.cat((torch.zeros_like(off[..., :2]), torch.stack((up, low), -1).flatten(-2)), -1)
 
     # -- physics ---------------------------------------------------------
-    def _caps_world(self, x, q):
+    def turn_feet(self, bend, pts):
+        """Points pts (..., 2, k, 3) of the left and right foot, in their shins' frames, once the feet have turned by bend
+        (n,2,2,2): (n,2,2,k,3). Also the axes they roll and pitch about, (n,2,2,3) each."""
+        c, s = torch.cos(bend), torch.sin(bend)
+        cr, cp, sr, sp = c[..., :1], c[..., 1:], s[..., :1], s[..., 1:]
+        lx, ly, lz = (pts - self.ankle[:, None]).unbind(-1)
+        y, z = cr * ly - sr * lz, sr * ly + cr * lz         # roll, then pitch
+        o = torch.zeros_like(cp)
+        return (torch.stack((cp * lx + sp * z, y, cp * z - sp * lx), -1) + self.ankle[:, None],
+                torch.cat((cp, o, -sp), -1), torch.cat((o, o + 1, o), -1))
+
+    def _caps_local(self, bend):
+        """Both ends of every collision capsule in its body's frame, (n,2,NC,3) each; the last two are the feet."""
+        feet = self.turn_feet(bend, torch.stack((self.ca[0, -2:], self.cb[0, -2:]), 1))[0]
+        whole = lambda c, k: torch.cat((c[:, None, :-2].expand(self.n, 2, -1, -1), feet[..., k, :]), 2)
+        return whole(self.ca, 0), whole(self.cb, 1)
+
+    def _ground_local(self, bend):
+        """Every point that can touch the floor, in its body's frame, (n,2*ng,3), and the ankles' axes."""
+        g = self.gloc.view(1, 2, self.ng, 3)
+        feet, roll, pitch = self.turn_feet(bend, g[:, :, :N_FOOT_PTS].reshape(1, 2, 2, 4, 3))
+        return torch.cat((feet.flatten(2, 3), g[:, :, N_FOOT_PTS:].expand(bend.shape[0], -1, -1, -1)), 2).flatten(1, 2), roll, pitch
+
+    def _caps_world(self, x, q, ca, cb):
         n = x.shape[0]
         bi = torch.cat((self.cbody, self.cbody + NB))
         X, Q = x[:, bi], q[:, bi]
-        a = X + qrot(Q, self.ca.repeat(1, 2, 1).expand(n, -1, -1))
-        b = X + qrot(Q, self.cb.repeat(1, 2, 1).expand(n, -1, -1))
+        a = X + qrot(Q, ca.flatten(1, 2))
+        b = X + qrot(Q, cb.flatten(1, 2))
         return a, b
 
-    def _broadphase(self, x, q, capon):
+    def _broadphase(self, x, q, capon, ca, cb):
         """The four pairs of blades, then the KPAIRS closest other red/blue capsule pairs."""
         n = x.shape[0]
-        a, b = self._caps_world(x, q)
+        a, b = self._caps_world(x, q, ca, cb)
         ex = lambda t: t[:, :NC, None].expand(n, NC, NC, 3)
         ey = lambda t: t[:, None, NC:].expand(n, NC, NC, 3)
         p, r = seg_seg(ex(a), ex(b), ey(a), ey(b))
@@ -543,8 +584,10 @@ class Sim:
         blades = (self.blade_a * NC + self.blade_b).expand(n, 4)
         return torch.cat((blades, dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices), 1)
 
-    def _substep(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side):
-        """att, motor (n,18,1): joint attached, motor strength. gon, pon: usable contacts."""
+    def _substep(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side,
+                 ca, cb, bend, goal, akp, akd, atau, free):
+        """att, motor (n,18,1): joint attached, motor strength. gon, pon: usable contacts.
+        ca, cb: capsules. goal, akp, akd, atau (n,2,2,2): the ankles' targets and strength. free (n,2,1,1): 0 if locked."""
         n = x.shape[0]
         # integrate
         x0, q0 = x, q
@@ -563,8 +606,8 @@ class Sim:
         ba, bb = self.cbody[ia], self.cbody[ib] + NB
         loc = lambda t, i: t[0][i]
         Xa, Xb, Qa, Qb = take(x, ba), take(x, bb), take(q, ba), take(q, bb)
-        ends = lambda X, Q, i: (X + qrot(Q, loc(self.ca, i)), X + qrot(Q, loc(self.cb, i)))
-        A0, A1, B0, B1 = *ends(Xa, Qa, ia), *ends(Xb, Qb, ib)
+        ends = lambda X, Q, i, rob: (X + qrot(Q, take(ca[:, rob], i)), X + qrot(Q, take(cb[:, rob], i)))
+        A0, A1, B0, B1 = *ends(Xa, Qa, ia, 0), *ends(Xb, Qb, ib, 1)
         pa, pb = seg_seg(A0, A1, B0, B1)
         d = pa - pb
         dist = d.square().sum(-1, keepdim=True).clamp_min(1e-10).sqrt()
@@ -573,7 +616,7 @@ class Sim:
         depth = thick - dist
         # Pairs that jumped through each other in this step, and blades still on the wrong side of
         # each other: put the contact where they met, facing back the way they came.
-        g0, s0, t0, c0 = crossing(*ends(take(x0, ba), take(q0, ba), ia), *ends(take(x0, bb), take(q0, bb), ib))
+        g0, s0, t0, c0 = crossing(*ends(take(x0, ba), take(q0, ba), ia, 0), *ends(take(x0, bb), take(q0, bb), ib, 1))
         g1, s1, t1, c1 = crossing(A0, A1, B0, B1)
         side = torch.cat((torch.where(side == 0, g0[:, :4].sign(), side), g0[:, 4:].sign()), 1)
         was = side * g0
@@ -651,9 +694,22 @@ class Sim:
         blue = torch.where(h & self.kicker[ib] & self.kickable[ia], dot(vb, nrm).squeeze(-1), 0.0).amax(-1)
         kick = torch.maximum(kick, torch.stack((red, blue), -1))
 
+        # Feet. Having no mass, a foot passes the floor's push straight on to its shin. The ankle's motor is a spring
+        # and damper toward its target: here it turns the foot by itself, below it gives way to the push on the soles.
+        was, _, _ = self._ground_local(bend)
+        lo, hi = self.alo[HINGES:HINGES + 2], self.ahi[HINGES:HINGES + 2]
+        bend = torch.minimum(torch.maximum(bend + ((goal - bend) * akp / (akp + akd)).clamp(-TURN_MOST * H, TURN_MOST * H), lo), hi) * free
+        give = torch.where((bend < lo + 1e-3) | (bend > hi - 1e-3), 0.0, 1 / (akp + akd)) * free      # rigid at the end of its range
+        gloc, roll, pitch = self._ground_local(bend)
+        Qs = q.view(n, 2, NB, 4)[:, :, SHINS]
+        hub = x.view(n, 2, NB, 3)[:, :, SHINS] + qrot(Qs, self.ankle.expand(n, 2, 2, 3))
+        axes = [qrot(Qs, a)[:, :, :, None].expand(-1, -1, -1, 4, -1) for a in (roll, pitch)]
+        feet = lambda t: t.view(n, 2, self.ng, -1)[:, :, :N_FOOT_PTS].reshape(n, 2, 2, 4, -1)           # by robot, foot, corner
+        rest = lambda t, fill=0.0: torch.cat((t.reshape(n, 2, N_FOOT_PTS, 1), t.new_full((n, 2, self.ng - N_FOOT_PTS, 1), fill)), 2).flatten(1, 2)
+
         # ground contacts
         gx, gq = x[:, self.gbody], q[:, self.gbody]
-        r = qrot(gq, self.gloc.expand(n, -1, -1))
+        r = qrot(gq, gloc)
         p = gx + r
         on = (p[..., :2].square().sum(-1, keepdim=True) < arena.view(-1, 1, 1) ** 2) & (p[..., 2:] > -0.25)
         r = r - up * self.grad
@@ -661,15 +717,29 @@ class Sim:
         touch = on & (depth > 0) & gon
         gim, gI = self.im[:, self.gbody], iIw[:, self.gbody]
         rn = cross(r, up.expand_as(r))
-        ln = torch.where(touch, depth.clamp(max=8 * H), 0.0) / (gim + dot(rn, sym_mul(gI, rn)))
-        prev = x0[:, self.gbody] + qrot(q0[:, self.gbody], self.gloc.expand(n, -1, -1))
+        turn = [cross(a, feet(p) - hub[:, :, :, None]) for a in axes]          # how each corner moves as its foot rolls and pitches
+        soft = lambda u: rest(sum(give[..., None, k:k + 1] * dot(turn[k], u).square() for k in (0, 1)))
+        ln = torch.where(touch, depth.clamp(max=8 * H), 0.0) / (gim + dot(rn, sym_mul(gI, rn)) + soft(up[:, None, None]))
+        prev = x0[:, self.gbody] + qrot(q0[:, self.gbody], was)
         mv = (p - prev) * self.grav.new_tensor([1., 1., 0.])
         ml = mv.square().sum(-1, keepdim=True).clamp_min(1e-14).sqrt()
         td = mv / ml
         rt = cross(r, td)
-        lt = torch.minimum(ml / (gim + dot(rt, sym_mul(gI, rt))), MU_GROUND * ln)
+        lt = torch.minimum(ml / (gim + dot(rt, sym_mul(gI, rt)) + soft(feet(td))), MU_GROUND * ln)
         P = ln * up - lt * td
         cnt = torch.zeros_like(x[..., :1]).index_add(1, self.gbody, touch.float()).clamp_min(1)
+        # the floor's torque about each ankle turns the foot; past the motor's strength it holds no more, and the foot gives way
+        Pf = feet(P / cnt[:, self.gbody])
+        twist = torch.cat([dot(t, Pf).sum(3) for t in turn], -1)
+        keep = torch.where(give > 0, (atau / twist.abs().clamp_min(1e-12)).clamp(max=1), 1.0)
+        held = keep.amin(-1, keepdim=True)
+        rise = torch.cat([t[..., 2:] for t in turn], -1)
+        sunk = feet(torch.where(touch, depth, 0.0)) * (1 - held)[..., None]
+        yielded = ((keep <= held + 1e-6) & (keep < 1)) * (rise * sunk).sum(3) / rise.square().sum(3).clamp_min(1e-4)
+        bend = torch.minimum(torch.maximum(bend + give * twist * held + yielded, lo), hi) * free
+        held = rest(held[..., None, :].expand(-1, -1, -1, 4, -1), 1.0)
+        P, ln, lt = P * held, ln * held, lt * held
+        gloc, _, _ = self._ground_local(bend)
         P = P / cnt[:, self.gbody]
         x = x.index_add(1, self.gbody, gim * P)
         dth = dth.index_add(1, self.gbody, sym_mul(gI, cross(r, P)))
@@ -722,7 +792,7 @@ class Sim:
         held = -lt * td
         for _ in range(GRIPS):
             gx, gq = x[:, self.gbody], q[:, self.gbody]
-            r = qrot(gq, self.gloc.expand(n, -1, -1))
+            r = qrot(gq, gloc)
             mv = (gx + r - prev) * self.grav.new_tensor([1., 1., 0.])
             r = r - up * self.grad
             ml = mv.square().sum(-1, keepdim=True).clamp_min(1e-14).sqrt()
@@ -738,15 +808,15 @@ class Sim:
 
         v = ((x - x0) / H).clamp(-25, 25) * 0.9998
         w = (qvec2(qmul(q, qconj(q0))) / H).clamp(-45, 45) * 0.9995
-        return x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, side, foot
+        return x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, side, foot, bend
 
     def tick(self, target):
-        """Advance 1/60 s with joint targets (n,2,19). Returns per-tick events."""
+        """Advance 1/60 s with joint targets (n,2,ACT). Returns per-tick events."""
         n = self.n
         target = self.target + SMOOTH * (target - self.target)
         self.target = target
         qt = torch.zeros(n, 2, NJ * 3, device=self.device)
-        qt[..., self.act_idx] = target
+        qt[..., self.act_idx] = target[..., :HINGES]
         qt = qt.view(n, 2 * NJ, 3)
         x, q, v, w = self.x, self.q, self.v, self.w
         gone = self.gone()
@@ -757,7 +827,14 @@ class Sim:
         gon = torch.ones(n, 2, self.ng, dtype=torch.bool, device=self.device)
         gon[..., -len(_LOOSE):] = gone[..., self.loose] > 0
         gon = gon.view(n, 2 * self.ng, 1)
-        pairs = self._bp(x, q, capon)
+        # an ankle is as strong as its knee
+        power = motor.view(n, 2, NJ, 1)[:, :, [6, 8]]
+        dead, bend, goal, free = power < DEAD, self.bend, target[..., HINGES:].reshape(n, 2, 2, 2), 1 - self.locked[..., None, None].float()
+        akp = torch.where(dead, 0.0, self.ankle_kp * power) * H * H
+        akd = self.ankle_kd * torch.where(dead, DRAG, 1.0) * H         # a dead foot hangs loose, so that a limp robot crumples
+        atau = self.ankle_tau * torch.where(dead, DRAG, power) * H * H
+        ca, cb = self._caps_local(bend)
+        pairs = self._bp(x, q, capon, ca, cb)
         pon = (torch.gather(capon[:, 0], 1, torch.div(pairs, NC, rounding_mode="floor"))
                * torch.gather(capon[:, 1], 1, pairs % NC)) > 0
         best = torch.zeros(n, 4, device=self.device)
@@ -766,10 +843,12 @@ class Sim:
         clash, clashp = torch.zeros(n, 1, device=self.device), torch.zeros(n, 3, device=self.device)
         foot, kick, side = 0, torch.zeros(n, 2, device=self.device), self.side
         for _ in range(SUBSTEPS):
-            x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, side, f = self._sub(
-                x, q, v, w, self.arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side)
+            x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, side, f, bend = self._sub(
+                x, q, v, w, self.arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side,
+                ca, cb, bend, goal, akp, akd, atau, free)
             foot = foot + f
         self.x, self.q, self.v, self.w, self.side = x, q, v, w, side
+        self.bend, self.bendv = bend, (bend - self.bend) / TICK
         self.foot = (foot > 0).float() * (1 - gone[..., [7, 9]])
 
         best = best.view(n, 2, 2)
@@ -820,6 +899,13 @@ class Sim:
     def on_floor(self):
         """(n,2): 1 for a robot touching the floor with anything but its feet."""
         return (self.touching() > 0).float()
+
+    def soles(self):
+        """(n,2,8): how high each corner of the left foot, then the right, is above the floor."""
+        X, Q, _, _ = self.robots()
+        b = self.gbody[:N_FOOT_PTS]
+        at = self._ground_local(self.bend)[0].view(self.n, 2, self.ng, 3)[:, :, :N_FOOT_PTS]
+        return (X[:, :, b] + qrot(Q[:, :, b], at))[..., 2]
 
     def touching(self):
         """(n,2): how many of hips, chest, head, elbows, hands and knees are on the floor. Severed parts do not count."""

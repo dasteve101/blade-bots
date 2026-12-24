@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 
 from .env import GAMMA, DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
-from .policy import Brains, Nudges, actor_params, stack_fighters, grow, grow_opt
+from .policy import Brains, Nudges, actor_params, stack_fighters, grow, grow_opt, has_ankles
 from .scripted import Croucher
 from .sim import CHUNK, DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TICK, TILTED, TURNED
 
@@ -165,6 +165,8 @@ def main():
         random.shuffle(who)                                 # the place decides whether it plays red or blue
         who = who[:1] * ns + who                            # any brain will do where the croucher plays
         picks = [(torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2) for g, f in enumerate(who)]
+        for g, (saved, _) in enumerate(picks):              # fighters from before there were ankles, and the croucher, have rigid feet
+            env.sim.locked[rows[g], g % 2] = g < ns or not has_ankles(saved)
         return stack_fighters(picks, dev)
 
     pack = (lambda t: t.transpose(0, 1)) if P == 2 else (lambda t: t.transpose(0, 1).flatten(0, 1).unsqueeze(0))

@@ -18,7 +18,7 @@ import torch
 
 from . import sim as S
 from .env import OBS_DIM, ACT_DIM
-from .policy import EXTRA, HIDDEN, grow
+from .policy import EXTRA, HIDDEN, grow, has_ankles
 from .scripted import NAMES, tuned
 from .train import milestone
 
@@ -32,7 +32,7 @@ def model_json():
     joints = [dict(zip(("parent", "child", "anchor", "lo", "hi", "def", "kp", "kd", "tau"), j)) for j in S._J]
     return json.dumps(dict(
         com=S.COM, mass=S.MASS, inertia=S.INERTIA, joints=joints, colors=S.COLORS, ground=S._GROUND, capsules=S._CAPS,
-        head=[0, 0, 1.68], hand=S.HAND, tip=S._blade_tip(1), foot_pitch=S.FOOT_PITCH,
+        ankle=dict(at=S.ANKLE, shins=S.SHINS, lo=S.ANKLE_LO, hi=S.ANKLE_HI, kp=S.ANKLE_KP, kd=S.ANKLE_KD, tau=S.ANKLE_TAU, most=S.TURN_MOST), head=[0, 0, 1.68], hand=S.HAND, tip=S._blade_tip(1), foot_pitch=S.FOOT_PITCH,
         stand_x=s.stand_x.tolist(), stand_q=s.stand_q.tolist(),
         arena=S.ARENA_R, tick=S.TICK, substeps=S.SUBSTEPS, h=S.H, chunk=S.CHUNK, grav=S.GRAV,
         parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP, beaten=S.BEATEN, down_seconds=S.DOWN_SECONDS, wriggle=S.WRIGGLE, wriggle_time=S.WRIGGLE_TIME, dead=S.DEAD, drag=S.DRAG, rise=S.RISE, turned=S.TURNED, tilted=S.TILTED, tilt_most=S.TILT_MOST, odd_show=S.ODD_SHOW,
@@ -44,15 +44,16 @@ def model_json():
 
 
 def brain_bytes(path, side):
-    """mean, 1/std, then (weights, bias) per layer; weights are [input][output]."""
+    """mean, 1/std, then (weights, bias) per layer; weights are [input][output]. Last, 1 if it can turn its feet, else 0."""
     b = torch.load(path, map_location="cpu", weights_only=True)["brains"]
+    ankles = has_ankles(b)
     b = grow(b)
     i = side % b["log_std"].shape[0]
     parts = [b["mean"][i], (b["var"][i] + 1e-4).rsqrt()]
     names = [("w", "b", l) for l in range(len(HIDDEN))] + [("rw", "rb", l) for l in range(EXTRA)] + [("w", "b", len(HIDDEN))]
     for w, bias, l in names:
         parts += [b[f"actor.{w}.{l}"][i], b[f"actor.{bias}.{l}"][i]]
-    w = np.concatenate([p.numpy().astype("<f4").ravel() for p in parts])
+    w = np.concatenate([p.numpy().astype("<f4").ravel() for p in parts] + [np.array([ankles], "<f4")])
     if not np.isfinite(w).all():
         raise ValueError(f"{path} contains broken weights")
     return w.tobytes()

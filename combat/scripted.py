@@ -8,7 +8,7 @@ import torch
 from .sim import ACT, CHUNK, TICK
 
 # Joint commands, in the order of an action: waist xyz, left shoulder xyz, left elbow, right shoulder xyz,
-# right elbow, left hip xyz, left knee, right hip xyz, right knee.
+# right elbow, left hip xyz, left knee, right hip xyz, right knee, then the ankles, which it keeps locked.
 # What a croucher is made of: angles in radians, times in seconds. Mirrored for the right side.
 CROUCH = dict(
     knee=0.62, hip=-0.852, spread=0.346, lean=0.379,                         # the squat
@@ -56,7 +56,7 @@ class Croucher:
         out = []
         for k in range(CHUNK):
             time = t + k * TICK
-            q = [None] * ACT
+            q = [self.mid[i].expand_as(turn) for i in range(ACT)]
             sway = 0
             for side, s, h in ((1, 3, 11), (-1, 7, 15)):
                 phase = torch.frac(time / p["beat"] + (0 if side > 0 else .5))

@@ -1,0 +1,92 @@
+"""Ankles: locked they must be as if there were none; free they must hold a robot up, give way, and stay in range."""
+import math
+import torch
+from combat.env import FightEnv, OBS_DIM, ACT_DIM
+from combat.policy import Brains, grow, has_ankles, stack_fighters
+from combat.sim import ACT, ANKLE_HI, ANKLE_LO, ANKLE_TAU, CHUNK, GRAV, HINGES, MASS, NB, TICK, Sim
+
+torch.manual_seed(0)
+torch.set_num_threads(2)
+fails = []
+
+
+def check(name, ok, info=""):
+    print(("PASS " if ok else "FAIL ") + name, info, flush=True)
+    if not ok:
+        fails.append(name)
+
+
+n = 32
+everyone = torch.ones(n, dtype=torch.bool)
+s = Sim(n, "cpu", compile=False)
+
+# locked feet never turn, whatever they are told
+s.locked[:, 0] = True
+s.reset(everyone, 0.0)
+most = torch.zeros(2)
+for i in range(60):
+    a = torch.randn(n, 2, ACT)
+    s.tick(s.action_to_target(a))
+    most = torch.maximum(most, s.bend.abs().amax((0, 2, 3)))
+check("locked feet stay put, free ones turn", most[0] == 0 and most[1] > 0.2, f"at most {most[0]:.2f} and {most[1]:.2f} rad")
+lo, hi = torch.tensor(ANKLE_LO), torch.tensor(ANKLE_HI)
+check("feet stay within their range", bool(((s.bend >= lo) & (s.bend <= hi)).all()))
+s.locked[:] = False
+
+# standing with the feet free and told to stay as they are
+s.reset(everyone, 0.0)
+s.cut[:] = 0
+for i in range(120):
+    s.tick(s.adef.expand(n, 2, ACT))
+check("stands on free ankles for 2 s", (s.head()[..., 2] > 1.5).float().mean() > 0.9, f"head at {s.head()[..., 2].mean():.2f} m, {s.on_floor().mean():.0%} on the floor")
+
+# in the air, turning feet of no weight must not move the robot
+s.reset(everyone, 0.0)
+s.x[..., 0] += 30
+m = torch.tensor(MASS).view(1, 1, NB, 1)
+centre = lambda: (s.robots()[0] * m).sum(2) / m.sum()
+c0, w0 = centre(), None
+for i in range(30):
+    t = s.adef.expand(n, 2, ACT).clone()
+    t[..., HINGES:] = (hi if i // 5 % 2 else lo).repeat(2)
+    s.tick(t)
+check("flapping feet do not move it in the air", (centre() - c0)[..., :2].norm(dim=-1).max() < 0.01 and s.w.norm(dim=-1).max() < 3, f"drift {(centre() - c0)[..., :2].norm(dim=-1).max():.4f} m")
+
+# tiptoe: feet pressed down lift the robot, so the push really reaches the body
+s.reset(everyone, 0.0)
+s.cut[:] = 0
+z, top = s.x[:, 0, 2].clone(), 0
+for i in range(24):
+    t = s.adef.expand(n, 2, ACT).clone()
+    t[..., [HINGES + 1, HINGES + 3]] = 0.5
+    s.tick(t)
+    top = max(top, (s.x[:, 0, 2] - z).mean().item())
+check("pressing the toes down lifts the hips", 0.01 < top < 0.25, f"by {100 * top:.1f} cm")
+
+# brains saved before there were ankles
+b = Brains(2)
+old = {k: v.clone() for k, v in b.state_dict().items()}
+keep = torch.arange(ACT_DIM).view(CHUNK, ACT)[:, :HINGES].flatten()
+for k in ("actor.w.2", "actor.b.2", "log_std"):
+    old[k] = old[k][..., keep]
+for k in ("actor.w.0", "critic.w.0"):
+    old[k] = old[k][:, :289]
+old["mean"], old["var"] = old["mean"][..., :289], old["var"][..., :289]
+new = grow(old)
+f = stack_fighters([(old, 0), (old, 1)], "cpu")
+e = FightEnv(n, "cpu", compile=False)
+o = e.obs().transpose(0, 1)
+with torch.no_grad():
+    out = f.act(o, sample=False).view(2, n, CHUNK, ACT)
+    x = ((o[..., :289] - old["mean"]) / (old["var"] + 1e-4).sqrt()).clamp(-6, 6)
+    for i in range(2):
+        x = torch.nn.functional.elu(torch.baddbmm(old[f"actor.b.{i}"], x, old[f"actor.w.{i}"]))
+check("older brains are recognised, and grown ones too", not has_ankles(old) and has_ankles(new) and new["mean"].shape[-1] == OBS_DIM)
+check("grown brains leave their ankles in the middle", out[..., HINGES:].abs().max() == 0)
+for l in range(4):
+    x = x + torch.nn.functional.elu(torch.baddbmm(old[f"actor.rb.{l}"], x, old[f"actor.rw.{l}"]))
+x = torch.baddbmm(old["actor.b.2"], x, old["actor.w.2"]).view(2, n, CHUNK, HINGES)
+check("and move everything else exactly as before", (x - out[..., :HINGES]).abs().max() < 1e-5, f"largest difference {(x - out[..., :HINGES]).abs().max():.1e}")
+
+print("FAILED: " + ", ".join(fails) if fails else "all ankle checks passed")
+raise SystemExit(bool(fails))

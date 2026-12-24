@@ -1,10 +1,10 @@
 """Fight rules, observations and rewards on top of the physics."""
 import math
 import torch
-from .sim import (Sim, ACT, ARENA_R, CHUNK, DOWN_SECONDS, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
+from .sim import (Sim, ACT, HINGES, SHINS, ARENA_R, CHUNK, DOWN_SECONDS, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
 
 ACT_DIM = ACT * CHUNK
-OBS_DIM = 289
+OBS_DIM = 309
 DT = TICK * CHUNK
 REASONS = ["none", "beheaded", "halved", "disarmed", "ringout", "knockdown", "timeout"]
 
@@ -27,7 +27,7 @@ GAMMA = 0.995
 # Each decision with more than the feet on the floor costs FLOOR[0], and FLOOR[1] more for every part that
 # touches, so that each one lifted pays at once. Lying there for good must still cost less than losing
 # (the sum is the cost / (1 - GAMMA)), or a fallen robot would rather give up: planning further ahead needs a smaller cost.
-FLOOR = (.005, .002)
+FLOOR = (.005, .0016)
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -60,9 +60,9 @@ class FightEnv:
         s = self.sim
         X, Q, V, W = s.robots()
         hand, tip = s.blades()
-        return self._obs(X, Q, V, W, hand, tip, s.head(), s.cut, s.gone(), s.cool, s.foot, s.target, s.arena)
+        return self._obs(X, Q, V, W, hand, tip, s.head(), s.cut, s.gone(), s.cool, s.foot, s.target, s.arena, s.bend, s.bendv, s.soles())
 
-    def _observe(self, X, Q, V, W, hand, tip, head, cut, gone, cool, foot, target, arena):
+    def _observe(self, X, Q, V, W, hand, tip, head, cut, gone, cool, foot, target, arena, bend, bendv, soles):
         """Joint points, angles and velocities of both robots, in own heading frame."""
         n, s = self.n, self.sim
         ex = torch.zeros_like(X[:, :, 0]) + X.new_tensor([1., 0., 0.])
@@ -85,6 +85,7 @@ class FightEnv:
         # severed parts vanish from view
         has = (1 - gone)[..., None]
         arm = has[:, :, [3, 5]]
+        shin = has[:, :, SHINS]
         jhas = has[:, :, 1:]
         qp, qc = Q[:, :, s.jpar], Q[:, :, s.jch]
         ang = qvec2(qmul(qconj(qp), qc)) * jhas
@@ -102,11 +103,14 @@ class FightEnv:
             one(opp(head) - org).clamp(-6, 6), one(opp(fwd)),                     # 6
             cen[..., :2] / ARENA_R, edge.clamp(-1, 2),                            # 3
             2 * f(cool), 2 * f(opp(cool)), foot, opp(foot),                       # 8
-            target,                                                               # 19
+            target[..., :HINGES],                                                 # 19
             (X[:, :, :1, 2]), (opp(X)[:, :, 0, :1] * 0 + dot(one(opp(X)[:, :, 0] - org), one(opp(X)[:, :, 0] - org)).clamp(1e-8, 36).sqrt()),
             opp(X)[:, :, :1, 2], opp(cen[..., :1] * 0 + edge).clamp(-1, 2),       # 4
             cut, opp(cut), gone[..., 2:], opp(gone)[..., 2:],                     # 36
             0.2 * f(vec(swing) * arm), 0.2 * f(vec(opp(swing)) * opp(arm)),       # 12
+            # added with the ankles, at the end so that older fighters still see what they learned to
+            f(bend * shin), 0.1 * f(bendv * shin), target[..., HINGES:],          # 12
+            5 * f(soles.view(n, 2, 2, 4) * shin).clamp(-.4, .4),          # 8: how the soles meet the floor
         ]
         return torch.cat(parts, -1).clamp(-10, 10)
 
@@ -133,7 +137,7 @@ class FightEnv:
         return lost, reason, timeout
 
     def step(self, act):
-        """act: (n, 2, CHUNK*19). Returns reward (n,2), end (n,), info.
+        """act: (n, 2, CHUNK*ACT). Returns reward (n,2), end (n,), info.
 
         A decided fight keeps running for AFTER_STEPS with the loser's motors cut, so
         the winner learns to stay standing. info["over"] (n,2) marks whose episode

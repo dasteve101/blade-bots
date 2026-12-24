@@ -7,6 +7,7 @@ from combat.env import FightEnv
 from combat.export import RUNS, brain_bytes, model_json
 from combat.policy import stack_fighters
 from combat.scripted import Croucher
+from combat.sim import ACT, HINGES
 
 out = Path(sys.argv[1])
 torch.manual_seed(3)
@@ -21,21 +22,25 @@ brain = stack_fighters([(weights, 0), (weights, 1)], "cpu")
 for r, side in enumerate(("red", "blue")):
     (out / f"{side}.bin").write_bytes(brain_bytes(ck, r))
 cases = []
-snap = lambda: {k: getattr(s, k).tolist() for k in ("x", "q", "v", "w", "cut", "cool", "down", "still", "going", "foot", "target", "beaten", "sealed", "side")}
+snap = lambda: {k: getattr(s, k).tolist() for k in ("x", "q", "v", "w", "cut", "cool", "down", "still", "going", "foot", "target", "beaten", "sealed", "side", "bend", "bendv", "locked")}
 with torch.no_grad():
     for step in range(75):
         # trained fighters plus noise, so states include real clashes and stumbles
         o = env.obs()
         mu = brain.act(o.transpose(0, 1), sample=False).transpose(0, 1)
+        play = mu.unflatten(-1, (2, ACT)).clone()
+        play[..., HINGES:] = 0.8 * torch.randn_like(play[..., HINGES:])      # feet turned anyhow, but a few of them locked
+        s.locked[:8], s.locked[8:12, 0] = True, True
+        play = play.flatten(-2)
         if step % 5 == 4 and step > 40:
-            before, tgt = snap(), s.action_to_target(mu.view(N, 2, 2, -1)[:, :, 0])
+            before, tgt = snap(), s.action_to_target(play.view(N, 2, 2, -1)[:, :, 0])
             keep = [getattr(s, k) for k in before]
             ev = s.tick(tgt)
-            cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(),
+            cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), play=play.tolist(), target_in=tgt.tolist(), after=snap(),
                               dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
             for k, v in zip(before, keep):
                 setattr(s, k, v)
-        env.reset(env.step(mu + 0.2 * torch.randn_like(mu))[1])
+        env.reset(env.step(play + 0.2 * torch.randn_like(mu))[1])
     # staged thrusts: a blade's point just short of some part of the opponent, driven at it
     for speed in (2.5, 4.0, 7.0):
         s.reset(torch.ones(N, dtype=torch.bool), 0.0)
