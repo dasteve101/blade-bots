@@ -57,7 +57,7 @@ def play(state, run, seed, out):
         foe[..., 0] = 1
     env.reset(torch.ones(n, dtype=torch.bool))
     guess, reward, done = [], [], torch.zeros(n, dtype=torch.bool)
-    ends = torch.full((n,), -1)
+    ends, last = torch.full((n,), -1), torch.full((2, n), -1)     # when each fight was decided, and when each robot's pay stopped
     with torch.no_grad():
         for t in range(int(LONGEST / DT)):
             obs = env.obs()
@@ -73,9 +73,9 @@ def play(state, run, seed, out):
                         act[rows, k % 2] = old.act(x[None].expand(8, -1, -1), sample=False)[k]
             r, end, info = env.step(act)
             reward.append(r.T.clone())
-            new = info["decided"] & ~done
-            ends[new] = t
-            done |= new
+            ends[info["decided"] & (ends < 0)] = t
+            last[info["over"].T & (last < 0)] = t                   # a winner is still paid to stay standing for a while
+            done = (last >= 0).all(0)
             env.reset(end)
             if done.float().mean() > 0.97:
                 break
@@ -83,12 +83,12 @@ def play(state, run, seed, out):
     true, left = torch.zeros_like(guess), torch.full((len(guess), n), -1.0)
     follow = torch.zeros(2, n)
     for t in reversed(range(len(guess))):
-        follow = torch.where(ends == t, reward[t], reward[t] + GAMMA * follow)
+        follow = torch.where(last == t, reward[t], reward[t] + GAMMA * follow)
         live = (ends >= t)
         true[t], left[t] = follow, torch.where(live, (ends - t) * DT, -1.0)
     fight = (torch.arange(n) + n * seed).expand(len(guess), 2, n)
     color = torch.arange(2)[:, None].expand_as(guess)
-    keep = (left[:, None] >= 0) & learn
+    keep = (left[:, None] >= 0) & learn & done
     torch.save(dict(guess=guess[keep], true=true[keep], left=left[:, None].expand_as(guess)[keep], fight=fight[keep], color=color[keep], done=int(done.sum())), out)
 
 
