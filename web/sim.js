@@ -261,8 +261,9 @@ export class Fight {
         const slot = ab ? i : 2 + j, part = this.partOf[ab ? j : i];
         // a stab: near the point, moving mostly along the blade
         const [blade, body, at] = ab ? [A, a, pa] : [B, b, pb], ax = sub(blade.q, blade.p), dir = qrot(q[body], mul(ax, 1 / Math.sqrt(dot(ax, ax))));
-        // a slash cuts by its momentum: the mass behind a point of the blade falls with the square of its distance from the elbow
-        const arm = sub(sub(at, x[body]), qrot(q[body], blade.elbow)), slash = Math.min(Math.max(0, speed - M.hit_speed) * M.lever ** 2 / Math.max(0.09, dot(arm, arm)), M.slash_most) * weight;
+        // a slash cuts by its energy; see BEHIND in sim.py for the mass behind each point of the blade
+        const arm = sub(sub(at, x[body]), qrot(q[body], blade.elbow)), behind = 1 / (M.behind[0] * Math.max(0.01, dot(arm, arm)) ** 1.2 + M.behind[1]);
+        const slash = Math.min(M.joule * 0.5 * behind * Math.max(0, speed * speed - M.hit_speed ** 2), M.slash_most) * weight;
         const along = dot(rel, dir) * (ab ? 1 : -1), miss = sub(sub(at, x[body]), qrot(q[body], blade.q)), [gain, most] = part <= 1 ? M.stab.core : M.stab.limb;
         const stab = dot(miss, miss) < M.stab.tip ** 2 && along > M.stab.line * speed ? Math.min(Math.max(0, along - M.stab.speed) * gain * weight, most) : 0;
         const s = Math.max(slash * Math.max(A.dmg, B.dmg), stab);
@@ -302,7 +303,7 @@ export class Fight {
 
     // joints, colour by colour (no body repeats inside a colour)
     for (const J of this.joints) {
-      const { a, b } = J, Sa = S[a], Sb = S[b], f = this.power[J.robot] * (gone[J.robot][J.child] ? M.limp : 1), on = this.cut[J.robot][J.j + 1] < 1;
+      const { a, b } = J, Sa = S[a], Sb = S[b], f = this.power[J.robot] * (gone[J.robot][J.child] ? M.limp : 1) * (1 - M.hurt * this.cut[J.robot][J.j + 1]), on = this.cut[J.robot][J.j + 1] < 1;
       if (!on) continue;
       const rq = qmul(qconj(q[a]), q[b]), rq0 = qmul(qconj(q0[a]), q0[b]), rv = rotvec(rq);
       const want = rot[J.robot][J.j], tgt = [], kp = [], kd = [], tau = [];

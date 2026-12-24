@@ -209,9 +209,23 @@ def swing(where, rate=15.0):
     to = at + side * 0.21 - s.x[:, NB + 1]
     s.x[:, NB:] += (to * torch.tensor([1., 1., 0.], device=dev))[:, None]
     return max(s.tick(s.adef.expand(64, 2, ACT))["dmg"][:, 0, 0].mean().item() for _ in range(2)), r.mean().item()
-(near, r1), (far, r2) = swing(0.3), swing(0.95)
-check("the same swing cuts deeper near the hand than with the tip", near > 1.15 * far > 0,
-      f"trunk cut {near:.3f} at {r1:.2f} m from the elbow, {far:.3f} at {r2:.2f} m")
+(near, r1), (far, r2), (fast, _) = swing(0.3), swing(0.95), swing(0.95, 24.0)
+check("a slash cuts by its energy: nearly level along the blade, and far deeper when faster", 0.75 < far / near < 1.25 and 2.2 < fast / far < 4,
+      f"trunk cut {near:.3f} at {r1:.2f} m from the elbow, {far:.3f} at {r2:.2f} m; {fast / far:.1f} times as deep at 1.6 times the speed")
+
+# a joint weakens as the part beyond it is cut
+s.reset(all_, noise=0.0)
+s.cut[:32, 0, 3] = 0.9
+a = torch.zeros(64, 2, ACT, device=dev)
+a[:, 0, :] = s.adef
+bend = [i for i, (jj, kk) in enumerate((jj, kk) for jj, J in enumerate(S._J) for kk in range(3) if J[4][kk] > J[3][kk]) if jj == 2][0]
+goal = s.adef.expand(64, 2, ACT).clone()
+goal[:, 0, bend] = -2.0
+quick = torch.zeros(64, device=dev)
+for _ in range(6):
+    s.tick(goal)
+    quick = torch.maximum(quick, (s.w[:, 3] - s.w[:, 2]).norm(dim=-1))
+check("a cut arm is weaker", 0.4 < quick[:32].mean() / quick[32:].mean() < 0.85, f"elbow reaches {quick[:32].mean():.1f} rad/s when nine tenths cut, {quick[32:].mean():.1f} whole")
 
 # 10. a stab shoves the victim back, and the push is equal and opposite
 def shove(strength):

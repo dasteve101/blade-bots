@@ -42,10 +42,11 @@ STAB_LIMB, STAB_CORE = (2., 12., 5.), (9., 36., 20 / 9)
 # Weight behind a blow: how fast the attacker's chest, turning and moving, carries the blade along its path.
 # A flick of the arm cuts WEIGHT[0] times as deep; each m/s from the body adds WEIGHT[1], up to WEIGHT[2] times.
 WEIGHT = (.7, 1 / 3, 2.)
-# A slash cuts by its momentum. The forearm and blade swing about the elbow, so the mass behind a point of the blade
-# falls with the square of its distance from there: fast as the tip is, the same swing cuts deeper nearer the hand.
-# At LEVER m from the elbow a m/s counts as one; SLASH_MOST is the most a slash counts before the body's weight.
-LEVER, SLASH_MOST = 0.6, 16.
+# A slash cuts by its energy: half the mass behind the point that hits, times speed squared. That mass falls fast with
+# the distance r from the elbow (as 1 / (BEHIND[0] r^2.4), in kg, from the arm's own inertia) while the speed grows, so the
+# same swing cuts nearly as deep anywhere along the blade. BEHIND[1] is 1 / the mass of what is hit. JOULE is cut per
+# joule, and SLASH_MOST the most a slash counts before the body's weight.
+BEHIND, JOULE, SLASH_MOST = (1 / .12, 1 / 5), 0.22, 16.
 HIT_COOLDOWN = 0.5  # seconds before the same blade can cut again
 KICK_SPEED = 1.5    # m/s at which a shin or foot must drive into the other robot to count as a kick
 KICK_COOLDOWN = 1.0 # seconds before the next kick counts
@@ -56,6 +57,7 @@ KICK_COOLDOWN = 1.0 # seconds before the next kick counts
 PARTS = ["head", "trunk"] + BODY_NAMES[2:]
 TOUGH = [32., 72., 30., 22., 30., 22., 36., 26., 36., 26.]
 LIMP = 0.03         # motor strength left in a severed limb. Below DEAD a joint is not driven at all, it only drags:
+HURT = 0.5          # share of its strength a joint has lost by the time the part beyond it is almost cut through
 DEAD, DRAG = 0.05, 0.15     # like a stiff hinge, with up to DRAG of its motor's strength, so that a dead robot slumps and lies still
 DOWN_SECONDS = 4.0  # a robot lying still this long, with more than its feet on the floor, loses
 # With any part of it going somewhere faster than WRIGGLE (m/s, averaged over about WRIGGLE_TIME s, so that shaking
@@ -624,8 +626,8 @@ class Sim:
         path = torch.where(a_blade.unsqueeze(-1), rel, -rel) / speed.unsqueeze(-1)
         weight = (WEIGHT[0] + WEIGHT[1] * dot(body, path).squeeze(-1).clamp_min(0)).clamp(max=WEIGHT[2])
         elbow = torch.where(a_blade.unsqueeze(-1), pa - Xa - qrot(Qa, self.elbow[ia]), pb - Xb - qrot(Qb, self.elbow[ib]))
-        lever = LEVER ** 2 / elbow.square().sum(-1).clamp_min(0.09)
-        slash = ((speed - HIT_SPEED).clamp_min(0) * lever).clamp(max=SLASH_MOST) * weight
+        behind = 1 / (BEHIND[0] * elbow.square().sum(-1).clamp_min(0.01) ** 1.2 + BEHIND[1])
+        slash = (JOULE * 0.5 * behind * (speed.square() - HIT_SPEED ** 2).clamp_min(0)).clamp(max=SLASH_MOST) * weight
         da, db = qrot(Qa, loc(self.cdir, ia)), qrot(Qb, loc(self.cdir, ib))
         along = torch.where(a_blade, dot(rel, da).squeeze(-1), -dot(rel, db).squeeze(-1))
         off = torch.where(a_blade.unsqueeze(-1), pa - Xa - qrot(Qa, loc(self.cb, ia)), pb - Xb - qrot(Qb, loc(self.cb, ib)))
@@ -749,7 +751,7 @@ class Sim:
         x, q, v, w = self.x, self.q, self.v, self.w
         gone = self.gone()
         att = (self.cut[..., 1:] < 1).float().view(n, 2 * NJ, 1)
-        motor = 1 - (1 - LIMP) * gone[..., 1:]
+        motor = (1 - (1 - LIMP) * gone[..., 1:]) * (1 - HURT * self.cut[..., 1:])
         motor = (motor * torch.where(self.beaten, BEATEN, 1.0)[..., None]).view(n, 2 * NJ, 1)
         capon = 1 - gone[..., self.cbody]
         gon = torch.ones(n, 2, self.ng, dtype=torch.bool, device=self.device)
