@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { buildWorld, buildRobot, Sparks, Trails, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
-import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS, TAPS } from "./sim.js";
+import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS, TAPS, FEET } from "./sim.js";
 import { makeBrains } from "./brain.js";
 import { croucher } from "./scripted.js";
 
@@ -98,7 +98,8 @@ async function loadBrain(side) {
   const name = pick[side] === CROUCHER ? runs[pick.run]?.ckpts[0] ?? "latest" : chosen(side);
   const r = await fetch(`data/brains/${pick.run}/${name}.${side}.bin`);
   if (!r.ok) throw new Error("NO FIGHTERS YET - TRAIN FIRST");
-  return new Float32Array(await r.arrayBuffer());
+  const w = new Float32Array(await r.arrayBuffer());      // the last number says whether it learned to turn its feet
+  return { weights: w.subarray(0, -1), ankles: w.at(-1) === 1 };
 }
 const label = (c) => {
   if (pick[c] === CROUCHER) return "CROUCHER";
@@ -111,8 +112,8 @@ async function newFight() {
   let brains = null;
   try {
     if (pick.red === "latest" || pick.blue === "latest") await loadState();
-    const weights = await Promise.all([loadBrain("red"), loadBrain("blue")]);
-    const fight = new Fight(M, [pick.red === CROUCHER, pick.blue === CROUCHER], pick.ring);
+    const loaded = await Promise.all([loadBrain("red"), loadBrain("blue")]), weights = loaded.map((b) => b.weights), scripted = [pick.red === CROUCHER, pick.blue === CROUCHER];
+    const fight = new Fight(M, scripted, pick.ring, loaded.map((b, r) => scripted[r] || !b.ankles));
     // as in some training fights: each has lost a leg, left or right, at the hip or the knee
     if (pick.start === "oneleg") for (const c of fight.cut) c[6 + Math.floor(Math.random() * 4)] = 1;
     const see = () => [fight.observe(0), fight.observe(1)];
@@ -129,7 +130,7 @@ async function newFight() {
     let after = 0;
     while (live() && !over) {
       if (frames.length - head > 45) { await new Promise((r) => setTimeout(r, 15)); continue; }
-      const seen = see(), acts = await brains.act(seen), n = fight.free.length;
+      const seen = see(), acts = await brains.act(seen), n = fight.moves;
       sides.forEach((s, r) => { if (s === CROUCHER) acts[r] = croucher(M, fight.free, seen[r], fight.t); });
       for (let k = 0; k < M.chunk; k++) {
         const ev = fight.tick(acts.map((a) => fight.actionToTarget(a.subarray(k * n, (k + 1) * n))));
@@ -162,6 +163,10 @@ function pose(f) {
     qa.set(A[o + 4], A[o + 5], A[o + 6], A[o + 3]); qb.set(B[o + 4], B[o + 5], B[o + 6], B[o + 3]);
     p.quaternion.copy(qa.slerp(qb, k));
   }
+  robots.forEach((r, i) => r.feet.forEach((foot, s) => {
+    const o = FEET + i * 4 + s * 2, at = (e) => A[o + e] + (B[o + e] - A[o + e]) * k;
+    foot.rotation.set(at(0), at(1), 0, "YXZ");              // roll, then pitch
+  }));
 }
 const PART_NAME = ["HEAD", "", "ARM", "FOREARM", "ARM", "FOREARM", "LEG", "SHIN", "LEG", "SHIN"];
 let callout = null;

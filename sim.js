@@ -79,15 +79,17 @@ function crossing([a0, a1], [b0, b1]) {
   return [dot(r, c) / l, dot(cross(r, b), c) / cc, dot(cross(r, a), c) / cc, mul(c, 1 / l)];
 }
 
-// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down, 4 stab flags
-export const FRAME = 204, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194, STABS = 196, TAPS = 200;
+// frame layout: 20 body poses, 2 head poses, 20 cuts, 4 hits, blade clash, seconds down, 4 stab flags, 4 taps, 8 ankle angles
+export const FRAME = 212, HEADS = 140, CUTS = 154, HITS = 174, CLASH = 190, DOWN = 194, STABS = 196, TAPS = 200, FEET = 204;
 
 export class Fight {
-  // facing: which robots always start roughly facing the other; the rest may start facing any way. arena: the disc's radius
-  constructor(M, facing = [false, false], arena = M.arena) {
+  // facing: which robots always start roughly facing the other; the rest may start facing any way. arena: the disc's radius.
+  // locked: which robots' feet are rigid, as they were for every fighter trained before there were ankles
+  constructor(M, facing = [false, false], arena = M.arena, locked = [false, false]) {
     this.M = M;
     this.facing = facing;
     this.arena = arena;
+    this.locked = locked;
     this.NB = M.com.length;
     const both = (a) => [...a, ...a];
     this.im = both(M.mass.map((m) => 1 / m));
@@ -102,6 +104,8 @@ export class Fight {
     this.caps = M.capsules.map(([b, p, q, rad, dmg]) => ({ b, p: off(b, p), q: off(b, q), rad, dmg }));
     for (const c of this.caps.slice(0, 2)) c.elbow = off(c.b, M.joints.find((J) => J.child === c.b).anchor);      // the blades swing about these
     this.free = M.joints.flatMap((J, j) => [0, 1, 2].filter((k) => J.hi[k] > J.lo[k]).map((k) => [j, k]));
+    this.hub = M.ankle.shins.map((b, k) => off(b, M.ankle.at[k]));      // what the feet turn about, in their shins' frames
+    this.moves = this.free.length + 4;                      // joint angles, then left roll, left pitch, right roll, right pitch
     this.partOf = M.cap_part;
     this.power = [1, 1];
     this.x = []; this.q = []; this.v = []; this.w = [];
@@ -124,12 +128,15 @@ export class Fight {
         this.q[i] = qmul(qy, odd ? odd.q[b] : M.stand_q[b]);
         this.v[i] = kick.slice(); this.w[i] = [0, 0, 0];
       }
-      start[r] = odd ? odd.t : this.free.map(([j, k]) => M.joints[j].def[k]);
+      start[r] = [...(odd ? odd.t : this.free.map(([j, k]) => M.joints[j].def[k])), 0, 0, 0, 0];
     }
     this.cut = [0, 1].map(() => new Array(10).fill(0)); this.heads = [null, null]; this.sealed = false; this.cool = [[0, 0], [0, 0]]; this.down = [0, 0]; this.still = [0, 0]; this.going = this.x.map(() => [0, 0, 0]); this.foot = [[0, 0], [0, 0]];
     this.side = [0, 0, 0, 0];                               // which side of each other each pair of blades is on
     this.clear = [1, 1, 1, 1];                              // s since each blade last struck a body
     this.target = start;
+    const feet = () => [0, 1].map(() => [[0, 0], [0, 0]]);
+    this.bend = feet(); this.bendv = feet();                // robot, left or right, [roll, pitch]: how each foot is turned, and how fast
+    this.turnCaps();
     this.power = [1, 1];
     this.t = 0;
   }
@@ -146,7 +153,7 @@ export class Fight {
   }
 
   oddPose() {
-    const M = this.M, R = Math.random, loose = R(), t = this.actionToTarget(this.free.map(() => (R() * 2 - 1) * loose));
+    const M = this.M, R = Math.random, loose = R(), t = this.actionToTarget([...this.free, 0, 0, 0, 0].map(() => (R() * 2 - 1) * loose)).slice(0, this.free.length);
     const rot = M.joints.map(() => [0, 0, 0]), a = R() * 2 * Math.PI, tilt = R() * Math.PI;
     this.free.forEach(([j, k], i) => (rot[j][k] = t[i]));
     const x = [[0, 0, 0]], q = [qexp([Math.cos(a) * tilt, Math.sin(a) * tilt, 0])];
@@ -159,10 +166,21 @@ export class Fight {
   }
 
   actionToTarget(a) {
-    return this.free.map(([j, k], i) => {
-      const J = this.M.joints[j], v = clamp(a[i], -1, 1);
-      return J.def[k] + v * (v > 0 ? J.hi[k] - J.def[k] : J.def[k] - J.lo[k]);
-    });
+    const A = this.M.ankle, go = (i, mid, lo, hi) => { const v = clamp(a[i], -1, 1); return mid + v * (v > 0 ? hi - mid : mid - lo); };
+    return [...this.free.map(([j, k], i) => { const J = this.M.joints[j]; return go(i, J.def[k], J.lo[k], J.hi[k]); }),
+      ...[0, 1, 0, 1].map((e, i) => go(this.free.length + i, 0, A.lo[e], A.hi[e]))];
+  }
+
+  // A point of the left (k = 0) or right foot, in its shin's frame, once the foot has turned: roll, then pitch.
+  turned(p, k, [roll, pitch]) {
+    const l = sub(p, this.hub[k]), cr = Math.cos(roll), sr = Math.sin(roll), cp = Math.cos(pitch), sp = Math.sin(pitch);
+    const y = cr * l[1] - sr * l[2], z = sr * l[1] + cr * l[2];
+    return add([cp * l[0] + sp * z, y, cp * z - sp * l[0]], this.hub[k]);
+  }
+  // both ends of every shape in its body's frame; the last two are the feet
+  turnCaps() {
+    const n = this.caps.length - 2;
+    this.shape = this.bend.map((feet) => this.caps.map((c, i) => (i < n ? [c.p, c.q] : [this.turned(c.p, i - n, feet[i - n]), this.turned(c.q, i - n, feet[i - n])])));
   }
 
   // 1 for each body no longer connected to the trunk
@@ -183,8 +201,8 @@ export class Fight {
   }
 
   capWorld(i, r) {
-    const c = this.caps[i], b = c.b + r * this.NB;
-    return [add(this.x[b], qrot(this.q[b], c.p)), add(this.x[b], qrot(this.q[b], c.q))];
+    const b = this.caps[i].b + r * this.NB, [p, q] = this.shape[r][i];
+    return [add(this.x[b], qrot(this.q[b], p)), add(this.x[b], qrot(this.q[b], q))];
   }
 
   pickPairs(gone) {
@@ -277,23 +295,56 @@ export class Fight {
       dth[b] = sub(dth[b], symMul(S[b], cross(rb, p)));
     }
 
-    // ground contacts, also Jacobi
-    const gs = [], gc = new Array(n).fill(0), ng = M.ground.length;
+    // Feet have no mass, so the ankle's motor only turns the foot by itself here, and gives way to the floor below. See sim.py.
+    const gs = [], gc = new Array(n).fill(0), ng = M.ground.length, A = M.ankle, feet = [];
+    for (const rob of [0, 1]) for (const k of [0, 1]) {
+      const shin = A.shins[k], b = shin + rob * this.NB, was = this.bend[rob][k], goal = this.target[rob].slice(this.free.length + 2 * k), free = !this.locked[rob];
+      const f = this.power[rob] * (gone[rob][shin] ? M.limp : 1) * (1 - M.hurt * this.cut[rob][shin]), dead = f < M.dead, now = [0, 0], give = [0, 0], tau = [0, 0];
+      for (const e of [0, 1]) {
+        const kp = (dead ? 0 : A.kp[e] * f) * H * H, kd = A.kd[e] * (dead ? M.drag : 1) * H;
+        if (free) now[e] = clamp(was[e] + clamp(((goal[e] - was[e]) * kp) / (kp + kd), -A.most * H, A.most * H), A.lo[e], A.hi[e]);
+        if (free && now[e] >= A.lo[e] + 1e-3 && now[e] <= A.hi[e] - 1e-3) give[e] = 1 / (kp + kd);     // rigid at the end of its range
+        tau[e] = A.tau[e] * (dead ? M.drag : f) * H * H;
+      }
+      const hub = add(x[b], qrot(q[b], this.hub[k])), axes = [qrot(q[b], [Math.cos(now[1]), 0, -Math.sin(now[1])]), qrot(q[b], [0, 1, 0])];
+      const turn = (p) => axes.map((a) => cross(a, sub(p, hub)));        // how a point moves as the foot rolls and pitches
+      const corners = [0, 1, 2, 3].map((c) => { const at = this.ground[rob * ng + 4 * k + c].p, p = add(x[b], qrot(q[b], this.turned(at, k, now))); return { at, p, turn: turn(p) }; });
+      // a foot grips worse on its edge unless it is limp, see EDGE in sim.py
+      const near = corners.reduce((s, { p }) => s + (p[0] * p[0] + p[1] * p[1] < this.arena * this.arena && p[2] > -0.25 ? clamp(2 - p[2] / M.edge[2], 0, 1) : 0), 0);
+      const mu = M.mu_ground * (dead ? 1 : clamp(M.edge[0] + M.edge[1] * (near - 1), M.edge[0], 1));
+      feet.push({ rob, k, was, now, give, tau, free, corners, mu, down: [] });
+    }
+    // Contacts with the floor, also Jacobi
     this.ground.forEach((g, gi) => {
       const rob = gi >= ng ? 1 : 0, k = gi % ng, loose = k - (ng - M.loose.length);
-      if (loose >= 0 && !gone[rob][M.loose[loose]]) return;
-      const b = g.b, arm = qrot(q[b], g.p), p = add(x[b], arm), depth = g.rad - p[2];
-      if (depth <= 0 || p[0] * p[0] + p[1] * p[1] >= this.arena * this.arena || p[2] <= -0.25) return;
+      const steel = M.tips.includes(k);          // blades always meet the floor
+      if ((loose >= 0 && !steel && !gone[rob][M.loose[loose]]) || (this.over[rob] && !gone[rob][g.b % this.NB])) return;
+      const b = g.b, F = k < 8 ? feet[rob * 2 + (k >> 2)] : null, corner = F?.corners[k & 3], arm = F ? sub(corner.p, x[b]) : qrot(q[b], g.p), p = F ? corner.p : add(x[b], arm), depth = g.rad - p[2];
+      const soft = (u) => (F ? F.give[0] * dot(corner.turn[0], u) ** 2 + F.give[1] * dot(corner.turn[1], u) ** 2 : 0);
+      const c = x[b], inside = this.arena - Math.hypot(p[0], p[1]);        // from under the rim nothing is pulled up, see sim.py
+      if (depth <= 0 || inside <= Math.max(0, -p[2]) || (c[2] <= 0 && inside <= M.rim) || (steel ? Math.hypot(c[0], c[1]) >= this.arena : p[2] <= -0.25)) return;
       gc[b]++;
       if (k < 8) ev.foot[rob][k >> 2] = 1;
       const r = [arm[0], arm[1], arm[2] - g.rad], rn = cross(r, up);
-      const ln = Math.min(depth, 8 * H) / (im[b] + dot(rn, symMul(S[b], rn)));
-      const mv = sub(p, add(x0[b], qrot(q0[b], g.p)));
+      const prev = add(x0[b], qrot(q0[b], F ? this.turned(g.p, F.k, F.was) : g.p)), mv = sub(p, prev), mu = F?.mu ?? M.mu_ground * (steel ? M.blade_grip : 1);
+      const ln = Math.min(depth, Math.max(0, M.lift[+(inside <= M.rim)] * H - mv[2])) / (im[b] + dot(rn, symMul(S[b], rn)) + soft(up));
       mv[2] = 0;
       const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
-      const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt))), M.mu_ground * ln);
-      gs.push({ b, r, ln, p: g.p, rad: g.rad, held: mul(td, -lt), P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
+      const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt)) + soft(td)), mu * ln);
+      gs.push({ b, r, ln, prev, mu, p: g.p, rad: g.rad, held: mul(td, -lt), P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
+      F?.down.push({ g: gs.at(-1), depth, turn: corner.turn });
     });
+    // the floor's torque turns each foot; past the motor's strength the ankle holds no more, and the foot gives way
+    for (const F of feet) {
+      const twist = [0, 1].map((e) => F.down.reduce((s, d) => s + dot(d.turn[e], d.g.P) / gc[d.g.b], 0));
+      const keep = twist.map((t, e) => (F.give[e] > 0 ? Math.min(1, F.tau[e] / Math.max(1e-12, Math.abs(t))) : 1)), held = Math.min(...keep);
+      const bend = F.now.map((v, e) => {
+        const weak = keep[e] <= held + 1e-6 && keep[e] < 1, sunk = weak ? F.down.reduce((s, d) => s + d.turn[e][2] * d.depth * (1 - held), 0) : 0;
+        return F.free ? clamp(v + F.give[e] * twist[e] * held + sunk / Math.max(1e-4, F.corners.reduce((s, c) => s + c.turn[e][2] ** 2, 0)), A.lo[e], A.hi[e]) : 0;
+      });
+      this.bend[F.rob][F.k] = bend;
+      for (const { g } of F.down) { g.P = mul(g.P, held); g.ln *= held; g.held = mul(g.held, held); g.p = this.turned(g.p, F.k, bend); }
+    }
     for (const { b, r, P } of gs) {
       const p = mul(P, 1 / gc[b]);
       x[b] = mad(x[b], p, im[b]);
@@ -338,11 +389,11 @@ export class Fight {
     // the joints have just dragged the feet along, so grip again with what is left of the same grip
     for (let k = 0; k < M.grips; k++) {
       for (const g of gs) {
-        const b = g.b, r = qrot(q[b], g.p), mv = sub(add(x[b], r), add(x0[b], qrot(q0[b], g.p)));
+        const b = g.b, r = qrot(q[b], g.p), mv = sub(add(x[b], r), g.prev);
         mv[2] = 0; r[2] -= g.rad;
         const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
         const want = mad(g.held, td, -ml / (im[b] + dot(rt, symMul(S[b], rt))));
-        const most = Math.min(1, (M.mu_ground * g.ln) / Math.sqrt(Math.max(1e-20, dot(want, want)))), held = mul(want, most);
+        const most = Math.min(1, (g.mu * g.ln) / Math.sqrt(Math.max(1e-20, dot(want, want)))), held = mul(want, most);
         g.P = mul(sub(held, g.held), 1 / gc[b]);
         g.r = r; g.held = held;
       }
@@ -371,8 +422,11 @@ export class Fight {
       return r;
     });
     const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], body: [0, 0, 0, 0], stab: [0, 0, 0, 0], severed: [] };
-    const gone = [this.gone(0), this.gone(1)], pairs = this.pickPairs(gone);
+    this.turnCaps();
+    const gone = [this.gone(0), this.gone(1)], pairs = this.pickPairs(gone), was = this.bend.map((f) => f.slice());
+    this.over = [0, 1].map((r) => this.x[r * this.NB]).map((h) => h[2] <= 0 && Math.hypot(h[0], h[1]) >= this.arena - M.rim);       // hips under the disc: gone over its edge
     for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, gone, ev);
+    this.bendv = this.bend.map((f, r) => f.map((b, k) => b.map((v, e) => (v - was[r][k][e]) / M.tick)));
     this.foot = ev.foot.map((f, r) => f.map((v, k) => (gone[r][[7, 9][k]] ? 0 : v)));
     const T = M.tick, dmg = [0, 0, 0, 0];
     for (let s = 0; s < 4; s++) {
@@ -466,7 +520,7 @@ export class Fight {
     const cen = vec(mul(org, -1));
     o.push(cen[0] / M.arena, cen[1] / M.arena, edge(me));
     put(this.cool[me], 2); put(this.cool[you], 2); put(this.foot[me]); put(this.foot[you]);
-    put(this.target[me]);
+    put(this.target[me].slice(0, this.free.length));
     const d = loc(X(you, 0));
     o.push(X(me, 0)[2], Math.sqrt(clamp(dot(d, d), 1e-8, 36)), X(you, 0)[2], edge(you));
     put(this.cut[me]); put(this.cut[you]); put(gone[me].slice(2)); put(gone[you].slice(2));
@@ -475,6 +529,11 @@ export class Fight {
       const b = [3, 5][i], k = r * NB + b;
       put(has(r, b, vec(add(this.v[k], cross(this.w[k], sub(blade(r, i, 1), this.x[k]))))), 0.2);
     }
+    // added with the ankles, at the end so that older fighters still see what they learned to
+    const on = M.ankle.shins.map((b) => (gone[me][b] ? 0 : 1)), feet = this.ground.slice(me * M.ground.length, me * M.ground.length + 8);
+    this.bend[me].forEach((b, k) => put(b, on[k])); this.bendv[me].forEach((b, k) => put(b, 0.1 * on[k]));
+    put(this.target[me].slice(this.free.length));
+    feet.forEach((g, i) => { const k = i >> 2; o.push(5 * clamp(on[k] * add(this.x[g.b], qrot(this.q[g.b], this.turned(g.p, k, this.bend[me][k])))[2], -0.4, 0.4)); });
     return Float32Array.from(o, (e) => clamp(e, -10, 10));
   }
 
@@ -504,6 +563,7 @@ export class Fight {
     f.set(this.still, DOWN);
     f.set(ev.stab, STABS);
     f.set(ev.taps, TAPS);
+    f.set(this.bend.flat(2), FEET);
     return f;
   }
 }
