@@ -4,7 +4,7 @@
     python -m combat.critic --every 500        keep watching a run, scoring it every so many generations
 
 Every fight is played from its start to its decision, by the rules of training. A moment's true worth is the reward that
-followed it, discounted as in training. Scores are given by how long before the decision the prediction was made.
+followed it, added up as in training. Scores are given by how long before the decision the prediction was made.
 """
 import argparse
 import json

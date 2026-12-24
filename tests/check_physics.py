@@ -152,8 +152,8 @@ check("lying still is counted, wriggling starts the count again", lay.median() >
       f"limp for 5.5 s: {lay.median():.1f} s; then thrashing {most[:, 0].median():.1f} s at most, still limp {most[:, 1].median():.1f} s")
 t.reset(all_, noise=0.0)
 flat = down.quantile(0.9).item()
-check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 8 and (E.FLOOR[0] + E.FLOOR[1] * flat) / (1 - E.GAMMA) < E.LOSS,
-      f"standing 0 parts touch, lying limp {down.median():.0f}, nine in ten at most {flat:.0f}: {(E.FLOOR[0] + E.FLOOR[1] * flat) / (1 - E.GAMMA):.1f} in the long run against {E.LOSS:.0f}")
+check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 8 and (E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT < E.LOSS,
+      f"standing 0 parts touch, lying limp {down.median():.0f}, nine in ten at most {flat:.0f}: {(E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT:.1f} over a whole fight against {E.LOSS:.0f}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all
