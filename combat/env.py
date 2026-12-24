@@ -117,6 +117,10 @@ class FightEnv:
         ]
         return torch.cat(parts, -1).clamp(-10, 10)
 
+    def clock(self):
+        """(n,2,2) How long the fight has been going and what a win pays for that now, at a scale near 1. For the critic only."""
+        return torch.stack((self.t * DT / EVEN - 1, self.haste() / SLOW), -1)[:, None].expand(-1, 2, -1)
+
     def haste(self):
         """(n,) What the winner gets for being quick: decays exponentially, 0 at EVEN seconds, -SLOW when time runs out."""
         curve = lambda t: math.exp(-t / FADE)

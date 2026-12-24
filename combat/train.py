@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 
 from .env import GAMMA, DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
-from .policy import Brains, Nudges, actor_params, stack_fighters, grow, grow_opt, has_ankles
+from .policy import KINDS, TOLD, Brains, Nudges, actor_params, stack_fighters, grow, grow_opt, has_ankles
 from .scripted import Croucher
 from .sim import CHUNK, DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TICK, TILTED, TURNED
 
@@ -156,6 +156,10 @@ def main():
     for g in range(ns):
         env.sim.steady[rows[g], g % 2] = True
 
+    foe = torch.zeros(N, 2, TOLD - 2, device=dev)        # what each robot faces, for the critic
+    foe[..., 0] = 1
+    told = lambda: pack(torch.cat((env.clock(), foe), -1))
+
     def draw_opponents():
         # every saved generation is as likely as any other, from the untrained first to the newest
         # specialists, if there are any, always get one place each
@@ -167,12 +171,17 @@ def main():
         picks = [(torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2) for g, f in enumerate(who)]
         for g, (saved, _) in enumerate(picks):              # fighters from before there were ankles, and the croucher, have rigid feet
             env.sim.locked[rows[g], g % 2] = g < ns or not has_ankles(saved)
+            kind = "croucher" if g < ns else "specialist" if who[g] in fixed else "older"
+            foe[rows[g]] = 0
+            foe[rows[g], :, KINDS.index(kind)] = 1
+            if kind == "older":
+                foe[rows[g], :, -1] = number(who[g]) / it
         return stack_fighters(picks, dev)
 
     pack = (lambda t: t.transpose(0, 1)) if P == 2 else (lambda t: t.transpose(0, 1).flatten(0, 1).unsqueeze(0))
     unpack = (lambda t: t.transpose(0, 1)) if P == 2 else (lambda t: t.view(2, N, *t.shape[2:]).transpose(0, 1))
     B = N * 2 // P
-    buf = dict(obs=torch.zeros(T, P, B, OBS_DIM, device=dev), act=torch.zeros(T, P, B, ACT_DIM, device=dev),
+    buf = dict(obs=torch.zeros(T, P, B, OBS_DIM, device=dev), told=torch.zeros(T, P, B, TOLD, device=dev), act=torch.zeros(T, P, B, ACT_DIM, device=dev),
                logp=torch.zeros(T, P, B, device=dev), val=torch.zeros(T + 1, P, B, device=dev),
                live=torch.zeros(T, P, B, device=dev), rew=torch.zeros(T, P, B, device=dev), done=torch.zeros(T, P, B, device=dev))
 
@@ -212,7 +221,8 @@ def main():
                     act = mu + std * (nudges.draw() if nudges else torch.randn_like(mu))
                     buf["obs"][t], buf["act"][t] = no, act
                     buf["logp"][t] = logp_of(mu, std, act)
-                    buf["val"][t] = brains.critic(no).squeeze(-1)
+                    buf["told"][t] = told()
+                    buf["val"][t] = brains.value(no, buf["told"][t])
                     ea = unpack(act).clone()
                     if frozen is not None:
                         fo = o[rows, side[:, None].expand(G, ng)]
@@ -253,7 +263,7 @@ def main():
                     stat[22] += info["arrive"][:start].sum()
                     stat[23] += (info["arrive"] * info["pace"])[:start].sum()
                     env.reset(end)
-                buf["val"][T] = brains.critic(brains.norm(pack(env.obs()))).squeeze(-1)
+                buf["val"][T] = brains.value(brains.norm(pack(env.obs())), told())
                 adv = torch.zeros(T, P, B, device=dev)
                 g_ = 0
                 for t in reversed(range(T)):
@@ -266,7 +276,7 @@ def main():
             t1 = time.time()
 
             flat = lambda x: x.transpose(0, 1).flatten(1, 2)
-            F_ = {k: flat(v) for k, v in dict(obs=buf["obs"], act=buf["act"], logp=buf["logp"], adv=adv, ret=ret, w=w).items()}
+            F_ = {k: flat(v) for k, v in dict(obs=buf["obs"], told=buf["told"], act=buf["act"], logp=buf["logp"], adv=adv, ret=ret, w=w).items()}
             with torch.no_grad():
                 sw = F_["w"].sum(1, keepdim=True)
                 m = (F_["adv"] * F_["w"]).sum(1, keepdim=True) / sw
@@ -286,7 +296,7 @@ def main():
                     ratio = lr_.clamp(-10, 10).exp()
                     ww = s["w"] / s["w"].sum(1, keepdim=True)
                     pg = -(torch.minimum(ratio * s["adv"], ratio.clamp(.8, 1.2) * s["adv"]) * ww).sum()
-                    v = brains.critic(s["obs"]).squeeze(-1)
+                    v = brains.value(s["obs"], s["told"])
                     vl = ((v - s["ret"]).square() * ww).sum()
                     bound = ((mu.abs() - 1.1).clamp_min(0).square().sum(-1) * ww).sum()
                     loss = pg + 0.5 * vl - a.entropy * std.log().sum() + a.bound * bound

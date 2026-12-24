@@ -2,7 +2,7 @@
 import math
 import torch
 from combat.env import FightEnv, OBS_DIM, ACT_DIM
-from combat.policy import Brains, grow, has_ankles, stack_fighters
+from combat.policy import TOLD, Brains, grow, has_ankles, stack_fighters
 from combat.sim import ACT, ANKLE_HI, ANKLE_LO, ANKLE_TAU, CHUNK, GRAV, HINGES, MASS, NB, TICK, Sim, qexp, qmul, qrot
 
 torch.manual_seed(0)
@@ -95,8 +95,7 @@ old = {k: v.clone() for k, v in b.state_dict().items()}
 keep = torch.arange(ACT_DIM).view(CHUNK, ACT)[:, :HINGES].flatten()
 for k in ("actor.w.2", "actor.b.2", "log_std"):
     old[k] = old[k][..., keep]
-for k in ("actor.w.0", "critic.w.0"):
-    old[k] = old[k][:, :289]
+old["actor.w.0"], old["critic.w.0"] = old["actor.w.0"][:, :289], old["critic.w.0"][:, TOLD:TOLD + 289]
 old["mean"], old["var"] = old["mean"][..., :289], old["var"][..., :289]
 new = grow(old)
 f = stack_fighters([(old, 0), (old, 1)], "cpu")
@@ -113,6 +112,26 @@ for l in range(4):
     x = x + torch.nn.functional.elu(torch.baddbmm(old[f"actor.rb.{l}"], x, old[f"actor.rw.{l}"]))
 x = torch.baddbmm(old["actor.b.2"], x, old["actor.w.2"]).view(2, n, CHUNK, HINGES)
 check("and move everything else exactly as before", (x - out[..., :HINGES]).abs().max() < 1e-5, f"largest difference {(x - out[..., :HINGES]).abs().max():.1e}")
+
+# the critic is told the time and the opponent: grown critics start by ignoring both, and only the critic gets them
+told = torch.cat((e.clock(), torch.rand(n, 2, TOLD - 2)), -1).transpose(0, 1)
+g = Brains(2)
+g.load_state_dict(new)
+no = g.norm(o)
+with torch.no_grad():
+    y = x0 = ((o[..., :289] - old["mean"]) / (old["var"] + 1e-4).sqrt()).clamp(-6, 6)
+    for i in range(2):
+        y = torch.nn.functional.elu(torch.baddbmm(old[f"critic.b.{i}"], y, old[f"critic.w.{i}"]))
+    y = torch.baddbmm(old["critic.b.2"], y, old["critic.w.2"]).squeeze(-1)
+    check("a critic told more judges as before at first", torch.allclose(g.value(no, told), y, atol=1e-5) and new["critic.w.0"].shape[1] == OBS_DIM + TOLD and new["actor.w.0"].shape[1] == OBS_DIM)
+    twice = grow(new)
+    check("growing twice changes nothing", all(torch.equal(twice[k], new[k]) for k in new))
+g.value(no, told).square().sum().backward()
+check("and it can learn from them", g.critic.w[0].grad[:, :TOLD].abs().amax((0, 2)).min() > 0)
+e.t[:] = 0
+early = e.clock().clone()
+e.t[:] = e.max_steps
+check("the clock runs, and its scale is near 1", (e.clock()[..., 0] > early[..., 0]).all() and (e.clock()[..., 1] < early[..., 1]).all() and max(early.abs().max(), e.clock().abs().max()) < 4, f"{early[0, 0].tolist()} to {e.clock()[0, 0].tolist()}")
 
 print("FAILED: " + ", ".join(fails) if fails else "all ankle checks passed")
 raise SystemExit(bool(fails))

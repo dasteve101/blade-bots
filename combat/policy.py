@@ -7,6 +7,10 @@ from .env import OBS_DIM, ACT_DIM
 from .sim import CHUNK
 
 HIDDEN = (256, 256)
+# What only the critic is told, before the robot's own inputs: two views of the clock, then what the opponent is (today's
+# rival, an older generation, a specialist or the croucher) and how far that older generation had got. Fighters never see it.
+KINDS = ("rival", "older", "specialist", "croucher")
+TOLD = 2 + len(KINDS) + 1
 EXTRA = 4       # further layers of the last width that add to what they are given: x + elu(W x + b)
 
 
@@ -46,7 +50,7 @@ class Brains(nn.Module):
         self.std_cap = 0.8
         # random outputs big enough that an untrained robot collapses, small enough to learn from
         self.actor = StackedMLP(p, (OBS_DIM, *HIDDEN, ACT_DIM), spread)
-        self.critic = StackedMLP(p, (OBS_DIM, *HIDDEN, 1), 1.0)
+        self.critic = StackedMLP(p, (TOLD + OBS_DIM, *HIDDEN, 1), 1.0)
         self.log_std = nn.Parameter(torch.full((p, 1, ACT_DIM), math.log(0.45)))
         self.register_buffer("mean", torch.zeros(p, 1, OBS_DIM))
         self.register_buffer("var", torch.ones(p, 1, OBS_DIM))
@@ -54,6 +58,10 @@ class Brains(nn.Module):
 
     def norm(self, obs):
         return ((obs - self.mean) / (self.var + 1e-4).sqrt()).clamp(-6, 6)
+
+    def value(self, obs, told):
+        """How much reward each expects from here on. obs comes from norm()."""
+        return self.critic(torch.cat((told, obs), -1)).squeeze(-1)
 
     @torch.no_grad()
     def update_norm(self, obs):
@@ -92,11 +100,16 @@ class Nudges:
         return torch.where(self.smooth, drift, torch.randn_like(drift))
 
 
-def widen(t, dim, value=0.0):
+def widen(t, dim, value=0.0, extra=0):
     """Room for the inputs added since t was saved; new inputs always go at the end."""
     more = list(t.shape)
-    more[dim] = OBS_DIM - t.shape[dim]
+    more[dim] = OBS_DIM + extra - t.shape[dim]
     return torch.cat((t, torch.zeros_like(t[:1, :1, :1]).expand(more) + value), dim) if more[dim] else t
+
+
+def tell(t, value=0.0):
+    """Room at the front of a critic's first layer (p, in, out) for what it is told."""
+    return torch.cat((torch.zeros_like(t[:, :1]).expand(-1, TOLD, -1) + value, t), 1)
 
 
 def more_moves(t, value=0.0):
@@ -112,11 +125,13 @@ def grow(state):
     and hold new joints at their middle (the bias of the last layer, which training moves like any other weight)."""
     state = dict(state)
     p, n = state["log_std"].shape[0], HIDDEN[-1]
+    told = TOLD if state["critic.w.0"].shape[1] > state["mean"].shape[-1] else 0      # what this critic was already told
     for net in ("actor", "critic"):
         for l in range(EXTRA):
             state.setdefault(f"{net}.rw.{l}", state["mean"].new_zeros(p, n, n))
             state.setdefault(f"{net}.rb.{l}", state["mean"].new_zeros(p, 1, n))
-        state[f"{net}.w.0"] = widen(state[f"{net}.w.0"], 1)
+    state["actor.w.0"] = widen(state["actor.w.0"], 1)
+    state["critic.w.0"] = widen(state["critic.w.0"] if told else tell(state["critic.w.0"]), 1, extra=TOLD)
     last = len(HIDDEN)
     for k in ("actor.w", "actor.b"):
         state[f"{k}.{last}"] = more_moves(state[f"{k}.{last}"])
@@ -134,10 +149,15 @@ def grow_opt(opt, brains):
     old = [i for i, k in enumerate(names) if extra(k) < had]
     assert len(group["params"]) == len(old)
     state = {new: dict(opt["state"][k]) for k, new in zip(group["params"], old) if k in opt["state"]}
+    first = {k: names.index(k) for k in ("actor.w.0", "critic.w.0")}
+    if all(i in state for i in first.values()):              # new inputs learn at the pace of the others
+        actor, critic = state[first["actor.w.0"]], state[first["critic.w.0"]]
+        pace = lambda s: s["exp_avg_sq"].mean(1, keepdim=True)
+        if critic["exp_avg"].shape[1] == actor["exp_avg"].shape[1]:
+            critic["exp_avg"], critic["exp_avg_sq"] = tell(critic["exp_avg"]), tell(critic["exp_avg_sq"], pace(critic))
+        for s, extra_in in ((actor, 0), (critic, TOLD)):
+            s["exp_avg"], s["exp_avg_sq"] = widen(s["exp_avg"], 1, extra=extra_in), widen(s["exp_avg_sq"], 1, pace(s), extra_in)
     for i, s in state.items():
-        if names[i].endswith(".w.0") and s["exp_avg"].shape[1] < OBS_DIM:     # new inputs learn at the pace of the others
-            s["exp_avg"] = widen(s["exp_avg"], 1)
-            s["exp_avg_sq"] = widen(s["exp_avg_sq"], 1, s["exp_avg_sq"].mean(1, keepdim=True))
         if names[i] in (f"actor.w.{len(HIDDEN)}", f"actor.b.{len(HIDDEN)}", "log_std") and s["exp_avg"].shape[-1] < ACT_DIM:
             s["exp_avg"] = more_moves(s["exp_avg"])
             s["exp_avg_sq"] = more_moves(s["exp_avg_sq"], s["exp_avg_sq"].mean(-1, keepdim=True)[..., None])
