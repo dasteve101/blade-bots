@@ -65,6 +65,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 | `combat/env.py` | What a robot sees, the rules, the rewards |
 | `combat/policy.py` | The brains: 309 inputs, six layers of 256, 46 outputs (420k weights), and the critic that judges them in training, which is also told the time and the opponent |
 | `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
+| `combat/critic.py` | Checks how well the critic foresees fights, now and then during training |
 | `combat/export.py`, `combat/serve.py` | Checkpoints to browser files |
 | `web/sim.js` | The same physics and rules for one fight, in JavaScript |
 | `web/brain.js` | Runs both brains in a WebGPU compute shader (CPU if unavailable) |
