@@ -28,6 +28,9 @@ GAMMA = 0.995
 # touches, so that each one lifted pays at once. Lying there for good must still cost less than losing
 # (the sum is the cost / (1 - GAMMA)), or a fallen robot would rather give up: planning further ahead needs a smaller cost.
 FLOOR = (.005, .0016)
+# What the motors spend, per joule, so that they choose their moves rather than thrash. At generation 16,850 a robot ran at
+# about 3.5 kW, which makes 0.5 for a fight of 15 s. Standing still must never pay better than winning.
+EFFORT = 1e-5
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -146,13 +149,14 @@ class FightEnv:
         s = self.sim
         after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
-        kick, kicks, stabs = 0, 0, 0
+        kick, kicks, stabs, joules = 0, 0, 0, 0
         events = []
         for k in range(CHUNK):
             ev = s.tick(s.action_to_target(a[:, :, k]))
             kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
             kicks = kicks + (ev["kick"] > 0)
             stabs = stabs + ev["stab"].sum(-1)
+            joules = joules + ev["power"] * TICK
             events.append(ev)
         self.t += 1
         maimed = s.gone()[..., 2:].amax(-1)
@@ -199,6 +203,7 @@ class FightEnv:
                   # cuts pay nothing in themselves, only the win they lead to
                   + 0.08 * kick                               # a small nudge to use the legs: 0.4 at most
                   + 0.6 * stabs                               # and to try the point of the blade
+                  - EFFORT * joules
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
@@ -216,7 +221,7 @@ class FightEnv:
                     tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & ~s.beaten,
                     rose=rose,
                     counted=lost & (reason == 5)[:, None], length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
-                    kicks=kicks, stabs=stabs, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
+                    kicks=kicks, stabs=stabs, joules=joules * ~after[:, None], fresh=fresh, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
         return reward, end, info
 
     def taste(self, X, V, W, dirn, kick, stabs):

@@ -292,7 +292,7 @@ def prize(how, at=15.0):
     r, _, info = e.step(torch.zeros(64, 2, 2 * ACT, device=dev))
     return r.mean(0), info["won"][:, 0].float().mean().item(), info["reason"].float().mean().item()
 edge, cut, none, late = prize("edge"), prize("cut"), prize("none"), prize("late")
-check("standing about pays nothing, and a minute is the limit", none[0].abs().max() < 1e-6 and none[2] == 0 and late[2] == 6 and (late[0] + 5).abs().max() < 1e-6,
+check("standing about pays next to nothing, and a minute is the limit", none[0].abs().max() < 1e-3 and none[2] == 0 and late[2] == 6 and (late[0] + 5).abs().max() < 1e-3,
       f"idle {none[0].tolist()}, at one minute {late[0].tolist()}")
 check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and (edge[0] - none[0] - torch.tensor([RING, -RING], device=dev)).abs().max() < 0.5
       and (cut[0] - none[0] - torch.tensor([WIN, -LOSS], device=dev)).abs().max() < 0.5,

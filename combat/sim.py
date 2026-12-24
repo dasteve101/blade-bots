@@ -332,6 +332,7 @@ class Sim:
         self.jlo, self.jhi, self.jdef = (T([j[k] for j in _J]) for k in (3, 4, 5))
         la, lb = anchor - com[pa], anchor - com[ch]
         free = self.jhi > self.jlo                       # (9,3) actuated axes
+        self.drive = [T([j[k] for j in _J]).view(1, 1, NJ, 1) for k in (6, 7, 8)]        # each joint's stiffness, damping and strength
         self.act_idx = L([j * 3 + a for j in range(NJ) for a in range(3) if free[j, a]])
         assert len(self.act_idx) == HINGES
         self.alo, self.ahi, self.adef = (t.flatten()[self.act_idx] for t in (self.jlo, self.jhi, self.jdef))
@@ -877,6 +878,17 @@ class Sim:
         self.bend, self.bendv = bend, (bend - self.bend) / TICK
         self.foot = (foot > 0).float() * (1 - gone[..., [7, 9]])
 
+        # how hard the motors worked, in watts: every joint's torque times how fast it turns, braking too
+        X, Q, V, W = self.robots()
+        qp = Q[:, :, self.jpar]
+        angle = rotvec(qmul(qconj(qp), Q[:, :, self.jch]))
+        rate = qrot(qconj(qp), W[:, :, self.jch] - W[:, :, self.jpar])
+        kp, kd, tau = self.drive
+        f = (motor * att).view(n, 2, NJ, 1)
+        power = ((kp * f * (qt.view(n, 2, NJ, 3) - angle) - kd * f * rate).clamp(-tau, tau) * rate).abs().sum((-1, -2))
+        f = f[:, :, [6, 8]]
+        power = power + (torch.maximum(torch.minimum(f * (self.ankle_kp * (goal - bend) - self.ankle_kd * self.bendv), self.ankle_tau), -self.ankle_tau) * self.bendv).abs().sum((-1, -2))
+
         best = best.view(n, 2, 2)
         live = (self.cool <= 0) & (best > 0)
         part = self.cpart[bestc].view(n, 2, 2)
@@ -910,7 +922,7 @@ class Sim:
         self.going = self.going + (self.v - self.going) * (TICK / WRIGGLE_TIME)        # each part's velocity, shaking averaged out
         fastest = (self.going.view(n, 2, NB, 3).square().sum(-1) * (1 - gone)).amax(-1)
         self.still = torch.where(floor & (fastest < WRIGGLE ** 2), self.still + TICK, 0.0)
-        return dict(dmg=dmg, stab=bests.view(n, 2, 2) * (dmg > 0), cuts=self.cut - before, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp, kick=kick)
+        return dict(dmg=dmg, stab=bests.view(n, 2, 2) * (dmg > 0), cuts=self.cut - before, hit_pos=bestp.view(n, 2, 2, 3), clash=clash[:, 0], clash_pos=clashp, kick=kick, power=power)
 
     # -- queries ---------------------------------------------------------
     def robots(self):
