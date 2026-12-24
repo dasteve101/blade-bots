@@ -28,6 +28,10 @@ GAMMA = 1.0
 # touches, so that each one lifted pays at once. Lying there for a whole fight (1,800 decisions)
 # must still cost less than losing, or a fallen robot would rather give up.
 FLOOR = (.0005, .0002)
+# Falling costs up to this much at once, the lower the body the more, and rising pays it back bit by bit: all of it once
+# only the feet touch, however low the crouch. What is paid is only ever the change, so nothing is earned by falling and
+# rising over and over, or by thrashing about, and a robot that loses on the floor never gets it back.
+LOW = 3.0
 # What the motors spend, per joule, so that they choose their moves rather than thrash. At generation 16,850 a robot ran at
 # about 3.5 kW, which makes 0.5 for a fight of 15 s. Standing still must never pay better than winning.
 EFFORT = 1e-5
@@ -50,6 +54,7 @@ class FightEnv:
         self.sim.reset(torch.ones(n, dtype=torch.bool, device=device), noise)
         self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
         self.met = self.gap() < STRIKE + 0.5                # already within striking distance, or started there
+        self.stood = self.footing(self.sim.touching())      # as it was a decision ago
 
     def gap(self):
         X = self.sim.robots()[0][:, :, 0, :2]
@@ -58,6 +63,11 @@ class FightEnv:
     def height(self):
         """0 flat on the floor .. 1 standing."""
         return ((self.sim.head()[..., 2] - 0.15) / 1.45).clamp(0, 1)
+
+    def footing(self, touching):
+        """(n,2): LOW with only the feet on the floor, down to 0 lying flat on it."""
+        hips = ((self.sim.robots()[0][:, :, 0, 2] - 0.15) / 0.8).clamp(0, 1)
+        return LOW * torch.where(touching == 0, 1.0, (self.height() + hips) / 2)
 
     def obs(self):
         s = self.sim
@@ -178,6 +188,8 @@ class FightEnv:
         close = (V[:, :, 0] * dirn).sum(-1)
         touching = s.touching()
         floor = (touching > 0).float()
+        stood = self.footing(touching)
+        rise, self.stood = stood - self.stood, stood
 
         winner = after[:, None] & ~s.beaten
         fell = winner & (X[:, :, 0, 2] < -0.6)               # over the edge; a stumble can be saved
@@ -204,6 +216,7 @@ class FightEnv:
         # no pay for how it stands or where it looks, so that it can try any position
         reward = (self.poise * tall * up.clamp(0, 1)          # first lesson only
                   - FLOOR[0] * floor - FLOOR[1] * touching    # only feet belong on the floor
+                  + rise
                   # cuts pay nothing in themselves, only the win they lead to
                   + 0.08 * kick                               # a small nudge to use the legs: 0.4 at most
                   + 0.6 * stabs                               # and to try the point of the blade
@@ -257,5 +270,6 @@ class FightEnv:
         self.after = torch.where(mask, 0.0, self.after)
         self.worst = torch.where(mask[:, None], 0.0, self.worst)
         m = mask[:, None]
+        self.stood = torch.where(m, self.footing(self.sim.touching()), self.stood)
         # parts already missing at the start do not count as cut off in this fight
         self.lost_parts = torch.where(m, (self.sim.cut >= 1).float().sum(-1), self.lost_parts)

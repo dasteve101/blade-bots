@@ -140,7 +140,7 @@ t.beaten[:] = True                                              # limp, so both 
 most = torch.zeros(64, 2, device=dev)
 for i in range(480):
     if i == 330:
-        down = t.touching()
+        down, limp = t.touching(), (t.x.clone(), t.q.clone())
         lay, stir = t.still.clone(), (t.v * t.v).sum(-1).sqrt().amax(-1).quantile(0.9).item()
         t.beaten[:, 0] = False                                  # then red wakes up and thrashes about, on the floor or trying to rise
     if i >= 330 and (i - 330) % 12 == 0:
@@ -154,6 +154,18 @@ t.reset(all_, noise=0.0)
 flat = down.quantile(0.9).item()
 check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 8 and (E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT < E.LOSS,
       f"standing 0 parts touch, lying limp {down.median():.0f}, nine in ten at most {flat:.0f}: {(E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT:.1f} over a whole fight against {E.LOSS:.0f}")
+e = E.FightEnv(64, dev, compile=False)
+e.sim.practice = e.sim.odd_start = e.sim.one_leg = e.sim.tilted = 0.0
+e.reset(all_)
+up, flat_x, flat_q = (e.sim.x.clone(), e.sim.q.clone()), limp[0], limp[1]
+paid = []
+for x, q in (up, (flat_x, flat_q), up, (flat_x, flat_q), up):        # stand, lie, stand, lie, stand
+    e.sim.x, e.sim.q, e.sim.v, e.sim.w = x.clone(), q.clone(), 0 * e.sim.v, 0 * e.sim.w
+    e.t[:] = 0
+    paid.append(e.step(torch.zeros(64, 2, ACT * 2, device=dev))[0])
+paid = torch.stack(paid)
+check("falling costs up to 3, rising pays it back, and doing it over and over earns nothing", -3.1 < paid[1].min() and paid[1].median() < -2 and (paid[1] + paid[2]).abs().max() < 0.1 and paid.sum(0).max() < 0.05,
+      f"lying down {paid[1].median():.2f}, standing up {paid[2].median():+.2f}, twice over {paid.sum(0).mean():+.3f}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all
