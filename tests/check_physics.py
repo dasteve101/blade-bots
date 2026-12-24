@@ -262,7 +262,8 @@ eq = [k for k in range(e.obs().shape[-1]) if torch.allclose(e.obs()[..., k], (t.
 check("robots start inside small discs and see the edge", room > 0.75 and len(eq) >= 1 and t.arena.min() < 2 and t.arena.max() > 7,
       f"radius {t.arena.min():.1f}..{t.arena.max():.1f} m, least room {room:.2f} m, input {eq}")
 t.arena[:256], t.arena[256:] = 2.5, ARENA_R
-t.reset(torch.zeros(512, dtype=torch.bool, device=dev), 0.0)
+t.reset(torch.ones(512, dtype=torch.bool, device=dev), 0.0)
+t.arena[:256], t.arena[256:] = 2.5, ARENA_R
 t.x[..., :2] -= t.x[:, :1, :2].clone()
 t.x[:, :NB, 0] += 3.2
 t.x[:, NB:, 0] -= 3.2

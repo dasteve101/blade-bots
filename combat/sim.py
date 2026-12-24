@@ -34,6 +34,12 @@ MU_GROUND = 1.0
 # all of it from three. A corner counts in full within EDGE[2] m of the floor, and less up to twice that. Limp
 # feet always grip in full, or a dead robot creeps along on them.
 EDGE = (.5, .25, .01)
+# Blades meet the floor too, and it pushes back through the arm. Steel grips less than a sole.
+BLADE_GRIP = 0.4
+# The floor stops what lands on it dead, and what is under it leaves at LIFT m/s at most (the second near the rim), whatever
+# it was doing: more would be energy from nothing. Within RIM m of the edge, a limb whose middle is lower than the disc has
+# gone over it, and so has all of a robot whose hips are: nothing pulls them up through it.
+LIFT, RIM = (6.0, 3.0), 1.0
 MU_BODY = 0.3
 GRIPS = 2           # times per substep the floor grips again after the joints have moved
 KPAIRS = 12          # robot-vs-robot contacts tracked per env, besides the four pairs of blades
@@ -142,10 +148,12 @@ for side, bu, bf, bs in ((1, 2, 3, 7), (-1, 4, 5, 9)):
     _GROUND += [(bu, [0, side * .24, 1.16], .05), (bf, [0, side * .24, .89], .05),
                 (bs, [0, side * .11, .50], .06)]
 
-# contacts that only matter once a part is gone: loose limb ends, loose blades, knee stumps
-_LOOSE = []                                        # part that must be gone, for each
+# Contacts that only matter once a part is gone: loose limb ends, knee stumps. The points of the blades (_TIPS) are among
+# them but always touch, so that a blade on the floor does not count as lying there.
+_LOOSE, _TIPS = [], []                             # part that must be gone, for each
 for side, bu, bf, bt, bs in ((1, 2, 3, 6, 7), (-1, 4, 5, 8, 9)):
     ya, yl = side * .24, side * .11
+    _TIPS.append(len(_GROUND))
     _GROUND += [(bf, _blade_tip(side), .02), (bf, [0, ya, 1.13], .05), (bu, [0, ya, 1.42], .06),
                 (bt, [0, yl, .88], .08), (bt, [0, yl, .54], .07)]
     _LOOSE += [bf, bf, bu, bt, bs]
@@ -368,6 +376,9 @@ class Sim:
         self.kicker = torch.tensor([b in (7, 9) for b in cb], device=device)
         self.kickable = ~self.kicker & (torch.arange(NC, device=device) > 1)
         self.loose = L(_LOOSE)
+        self.steel = torch.zeros(1, 2, self.ng, 1, dtype=torch.bool, device=device)
+        self.steel[:, :, _TIPS] = True
+        self.steel = self.steel.view(1, 2 * self.ng, 1)
         # floor points that are neither feet nor loose ends: hips, trunk, head, elbows, hands, knees
         self.off_feet = torch.arange(N_FOOT_PTS, self.ng - len(_LOOSE), device=device)
         self.tough = T(TOUGH)
@@ -715,7 +726,11 @@ class Sim:
         gx, gq = x[:, self.gbody], q[:, self.gbody]
         r = qrot(gq, gloc)
         p = gx + r
-        on = (p[..., :2].square().sum(-1, keepdim=True) < arena.view(-1, 1, 1) ** 2) & (p[..., 2:] > -0.25)
+        # What is under the disc and nearer its rim than its top came in from the side: it is let go, not pulled up through it.
+        rim, out = arena.view(-1, 1, 1), lambda u: u[..., :2].square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
+        inside = rim - out(p)
+        # Nor is a limb whose middle is under it. A blade is caught at any depth if its arm is above.
+        on = (inside > 0) & (inside > -p[..., 2:]) & ((gx[..., 2:] > 0) | (inside > RIM)) & torch.where(self.steel, out(gx) < rim, p[..., 2:] > -0.25)
         r = r - up * self.grad
         depth = self.grad - p[..., 2:]
         touch = on & (depth > 0) & gon
@@ -723,15 +738,16 @@ class Sim:
         rn = cross(r, up.expand_as(r))
         turn = [cross(a, feet(p) - hub[:, :, :, None]) for a in axes]          # how each corner moves as its foot rolls and pitches
         soft = lambda u: rest(sum(give[..., None, k:k + 1] * dot(turn[k], u).square() for k in (0, 1)))
-        ln = torch.where(touch, depth.clamp(max=8 * H), 0.0) / (gim + dot(rn, sym_mul(gI, rn)) + soft(up[:, None, None]))
         prev = x0[:, self.gbody] + qrot(q0[:, self.gbody], was)
+        most = (torch.where(inside > RIM, *LIFT) * H + (prev - p)[..., 2:]).clamp_min(0)
+        ln = torch.where(touch, torch.minimum(depth, most), 0.0) / (gim + dot(rn, sym_mul(gI, rn)) + soft(up[:, None, None]))
         mv = (p - prev) * self.grav.new_tensor([1., 1., 0.])
         ml = mv.square().sum(-1, keepdim=True).clamp_min(1e-14).sqrt()
         td = mv / ml
         rt = cross(r, td)
         down = (feet(on * (2 + depth / EDGE[2])).clamp(0, 1)).sum(3, keepdim=True)
         edge = torch.where(akp[..., None, :1] > 0, (EDGE[0] + EDGE[1] * (down - 1)).clamp(EDGE[0], 1), 1.0)
-        mu = MU_GROUND * rest(edge.expand(-1, -1, -1, 4, -1), 1.0)
+        mu = MU_GROUND * rest(edge.expand(-1, -1, -1, 4, -1), 1.0) * torch.where(self.steel, BLADE_GRIP, 1.0)
         lt = torch.minimum(ml / (gim + dot(rt, sym_mul(gI, rt)) + soft(feet(td))), mu * ln)
         P = ln * up - lt * td
         cnt = torch.zeros_like(x[..., :1]).index_add(1, self.gbody, touch.float()).clamp_min(1)
@@ -833,7 +849,10 @@ class Sim:
         capon = 1 - gone[..., self.cbody]
         gon = torch.ones(n, 2, self.ng, dtype=torch.bool, device=self.device)
         gon[..., -len(_LOOSE):] = gone[..., self.loose] > 0
-        gon = gon.view(n, 2 * self.ng, 1)
+        gon = gon | self.steel.view(1, 2, self.ng)
+        hips = x.view(n, 2, NB, 3)[:, :, :1]
+        above = (hips[..., 2] > 0) | (hips[..., :2].norm(dim=-1) < self.arena.view(-1, 1, 1) - RIM)
+        gon = (gon & (above | (gone[..., self.gbody[:self.ng]] > 0))).view(n, 2 * self.ng, 1)
         # an ankle is as strong as its knee
         power = motor.view(n, 2, NJ, 1)[:, :, [6, 8]]
         dead, bend, goal, free = power < DEAD, self.bend, target[..., HINGES:].reshape(n, 2, 2, 2), 1 - self.locked[..., None, None].float()

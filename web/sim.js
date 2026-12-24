@@ -317,19 +317,21 @@ export class Fight {
     // Contacts with the floor, also Jacobi
     this.ground.forEach((g, gi) => {
       const rob = gi >= ng ? 1 : 0, k = gi % ng, loose = k - (ng - M.loose.length);
-      if (loose >= 0 && !gone[rob][M.loose[loose]]) return;
+      const steel = M.tips.includes(k);          // blades always meet the floor
+      if ((loose >= 0 && !steel && !gone[rob][M.loose[loose]]) || (this.over[rob] && !gone[rob][g.b % this.NB])) return;
       const b = g.b, F = k < 8 ? feet[rob * 2 + (k >> 2)] : null, corner = F?.corners[k & 3], arm = F ? sub(corner.p, x[b]) : qrot(q[b], g.p), p = F ? corner.p : add(x[b], arm), depth = g.rad - p[2];
       const soft = (u) => (F ? F.give[0] * dot(corner.turn[0], u) ** 2 + F.give[1] * dot(corner.turn[1], u) ** 2 : 0);
-      if (depth <= 0 || p[0] * p[0] + p[1] * p[1] >= this.arena * this.arena || p[2] <= -0.25) return;
+      const c = x[b], inside = this.arena - Math.hypot(p[0], p[1]);        // from under the rim nothing is pulled up, see sim.py
+      if (depth <= 0 || inside <= Math.max(0, -p[2]) || (c[2] <= 0 && inside <= M.rim) || (steel ? Math.hypot(c[0], c[1]) >= this.arena : p[2] <= -0.25)) return;
       gc[b]++;
       if (k < 8) ev.foot[rob][k >> 2] = 1;
       const r = [arm[0], arm[1], arm[2] - g.rad], rn = cross(r, up);
-      const ln = Math.min(depth, 8 * H) / (im[b] + dot(rn, symMul(S[b], rn)) + soft(up));
-      const prev = add(x0[b], qrot(q0[b], F ? this.turned(g.p, F.k, F.was) : g.p)), mv = sub(p, prev);
+      const prev = add(x0[b], qrot(q0[b], F ? this.turned(g.p, F.k, F.was) : g.p)), mv = sub(p, prev), mu = F?.mu ?? M.mu_ground * (steel ? M.blade_grip : 1);
+      const ln = Math.min(depth, Math.max(0, M.lift[+(inside <= M.rim)] * H - mv[2])) / (im[b] + dot(rn, symMul(S[b], rn)) + soft(up));
       mv[2] = 0;
       const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
-      const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt)) + soft(td)), (F?.mu ?? M.mu_ground) * ln);
-      gs.push({ b, r, ln, prev, mu: F?.mu ?? M.mu_ground, p: g.p, rad: g.rad, held: mul(td, -lt), P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
+      const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt)) + soft(td)), mu * ln);
+      gs.push({ b, r, ln, prev, mu, p: g.p, rad: g.rad, held: mul(td, -lt), P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
       F?.down.push({ g: gs.at(-1), depth, turn: corner.turn });
     });
     // the floor's torque turns each foot; past the motor's strength the ankle holds no more, and the foot gives way
@@ -422,6 +424,7 @@ export class Fight {
     const ev = { best: [0, 0, 0, 0], pos: [0, 1, 2, 3].map(() => [0, 0, 0]), clash: 0, clashPos: [0, 0, 0], foot: [[0, 0], [0, 0]], part: [0, 0, 0, 0], body: [0, 0, 0, 0], stab: [0, 0, 0, 0], severed: [] };
     this.turnCaps();
     const gone = [this.gone(0), this.gone(1)], pairs = this.pickPairs(gone), was = this.bend.map((f) => f.slice());
+    this.over = [0, 1].map((r) => this.x[r * this.NB]).map((h) => h[2] <= 0 && Math.hypot(h[0], h[1]) >= this.arena - M.rim);       // hips under the disc: gone over its edge
     for (let s = 0; s < M.substeps; s++) this.substep(rot, pairs, gone, ev);
     this.bendv = this.bend.map((f, r) => f.map((b, k) => b.map((v, e) => (v - was[r][k][e]) / M.tick)));
     this.foot = ev.foot.map((f, r) => f.map((v, k) => (gone[r][[7, 9][k]] ? 0 : v)));
