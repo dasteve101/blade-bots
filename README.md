@@ -71,6 +71,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 | `web/sim.js` | The same physics and rules for one fight, in JavaScript |
 | `web/brain.js` | Runs both brains in a WebGPU compute shader (CPU if unavailable) |
 | `web/world.js`, `web/hud.js`, `web/main.js` | Rendering, HUD, camera, playback |
+| `web/looks.js` | Costumes to pick in the menu: Santa for red, a green grump for blue. Looks only |
 
 Each robot has 10 rigid bodies and 23 driven joint axes. Blades are part of the
 forearms, so there are no wrists to learn. Feet turn on ankles, which came at

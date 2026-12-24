@@ -5,7 +5,7 @@ import * as THREE from "three";
 let seed = 7;
 const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
 
-function pixels(w, h, fn, color = true) {
+export function pixels(w, h, fn, color = true) {
   const c = document.createElement("canvas");
   c.width = w; c.height = h;
   const g = c.getContext("2d"), im = g.createImageData(w, h);
@@ -22,10 +22,10 @@ function pixels(w, h, fn, color = true) {
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
-const shade = (c, k) => c.map((v) => Math.max(0, Math.min(255, v * k)));
+export const shade = (c, k) => c.map((v) => Math.max(0, Math.min(255, v * k)));
 const grey = (v) => { const g = Math.max(0, Math.min(255, v * 255)); return [g, g, g]; };
 // smooth noise that tiles every n cells
-function tiling(n) {
+export function tiling(n) {
   const v = Array.from({ length: n * n }, rnd), at = (i, j) => v[(((j % n) + n) % n) * n + (((i % n) + n) % n)], f = (t) => t * t * (3 - 2 * t);
   return (x, y) => {
     const i = Math.floor(x), j = Math.floor(y), a = f(x - i), b = f(y - j);
@@ -33,7 +33,7 @@ function tiling(n) {
   };
 }
 // one height drawing gives a surface its colour, its bumps and its shine
-function surface(w, h, fn) {
+export function surface(w, h, fn) {
   const px = Array.from({ length: w * h }, (_, i) => fn(i % w, Math.floor(i / w)));
   const get = (k) => (x, y) => px[y * w + x][k];
   const [c, b, r] = [get(0), get(1), get(2)];
@@ -209,6 +209,7 @@ export function buildWorld(R, renderer) {
 
 // ---- robots -------------------------------------------------------------------
 // Every part is placed in rest-pose coordinates, then attached to its body.
+// It can change its look at any time: each is built when first worn, and only one shows.
 export function buildRobot(scene, M, color) {
   const red = color === "red";
   const main = new THREE.MeshStandardMaterial({ ...plate(red ? [206, 34, 22] : [36, 78, 214]), bumpScale: 1.4, metalness: 0.45 });
@@ -219,11 +220,18 @@ export function buildRobot(scene, M, color) {
   const hotEdge = new THREE.MeshBasicMaterial({ color: new THREE.Color(red ? 0xff3a18 : 0x2a78ff).multiplyScalar(2.4) });
   const com = [...M.com, M.head], HEAD = 10;             // the head is its own piece so it can come off
   const bodies = com.map(() => { const g = new THREE.Group(); scene.add(g); return g; });
+  const feet = [[7, 1], [9, -1]].map(([b, s]) => {          // each foot turns on its ankle
+    const ankle = new THREE.Group();
+    ankle.position.set(-com[b][0], s * 0.11 - com[b][1], 0.08 - com[b][2]);
+    bodies[b].add(ankle);
+    return ankle;
+  });
+  let on = [...bodies, ...feet];                             // what new pieces are fixed to: the parts themselves, or the layer of a look
 
   const put = (b, mesh, x, y, z) => {
     mesh.position.set(x - com[b][0], y - com[b][1], z - com[b][2]);
     mesh.castShadow = mesh.receiveShadow = true;
-    bodies[b].add(mesh);
+    on[b].add(mesh);
     return mesh;
   };
   const box = (b, mat, x, y, z, sx, sy, sz) => put(b, new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat), x, y, z);
@@ -246,74 +254,75 @@ export function buildRobot(scene, M, color) {
     return put(b, new THREE.Mesh(g, mat), x, y, (z0 + z1) / 2);
   };
 
-  // Every shape stays close to the one the physics uses (_CAPS in sim.py), so that what looks like a hit is one.
-  // pelvis, chest, head
-  limb(0, dark, 0, 0, 0.87, 1.05, [0.10, 0.15], [0.08, 0.10]);
-  box(0, metal, 0.09, 0, 0.95, 0.05, 0.10, 0.12);
-  ball(1, metal, 0, 0, 1.10, 0.09);
-  limb(1, metal, 0, 0, 1.10, 1.24, [0.09, 0.11], [0.08, 0.10]);
-  limb(1, main, 0, 0, 1.20, 1.40, [0.15, 0.152], [0.118, 0.125]);
-  limb(1, main, 0, 0, 1.40, 1.53, [0.085, 0.10], [0.15, 0.152]);
-  for (const s of [1, -1]) box(1, metal, 0, s * 0.165, 1.435, 0.07, 0.09, 0.05);      // collar bones
-  box(1, dark, -0.13, 0, 1.33, 0.06, 0.15, 0.18);
-  box(1, glow, 0.147, 0, 1.36, 0.02, 0.07, 0.07);
-  box(1, metal, 0, 0, 1.54, 0.09, 0.09, 0.08);
-  limb(HEAD, main, 0, 0, 1.57, 1.66, [0.102, 0.098], [0.075, 0.07]);
-  limb(HEAD, main, 0, 0, 1.66, 1.79, [0.08, 0.072], [0.102, 0.098]);
-  box(HEAD, glow, 0.093, 0, 1.70, 0.025, 0.12, 0.035);
-  box(HEAD, metal, 0.08, 0, 1.615, 0.045, 0.08, 0.045);
-  if (red) for (const s of [1, -1]) {            // horns
-    const h = put(HEAD, new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.09, 4), metal), 0.01, s * 0.062, 1.80);
-    h.rotation.set(Math.PI / 2 - s * 0.45, 0, 0);
-  } else {                                       // crest
-    box(HEAD, metal, -0.01, 0, 1.805, 0.13, 0.026, 0.05);
-  }
-
-  const feet = [];
-  const dir = new THREE.Vector3(M.tip[0] - M.hand[0], 0, M.tip[2] - M.hand[2]);
-  const len = dir.length();
+  // blade: a flattened spike fixed to the fist
+  const dir = new THREE.Vector3(M.tip[0] - M.hand[0], 0, M.tip[2] - M.hand[2]), len = dir.length();
   dir.normalize();
-  for (const [s, bu, bf, bt, bs] of [[1, 2, 3, 6, 7], [-1, 4, 5, 8, 9]]) {
-    const ya = s * 0.24, yl = s * 0.11;
-    // arm
-    ball(bu, dark, 0, ya, 1.43, 0.063);
-    limb(bu, main, 0, ya, 1.35, 1.475, [0.036, 0.036], [0.06, 0.058]);
-    limb(bu, metal, 0, ya, 1.18, 1.42, [0.05, 0.05], [0.04, 0.04]);
-    ball(bf, dark, 0, ya, 1.16, 0.054);
-    limb(bf, main, 0, ya, 0.92, 1.13, [0.042, 0.042], [0.048, 0.046]);
-    box(bf, metal, 0, ya, 0.885, 0.075, 0.07, 0.065);
-    // blade: a flattened spike fixed to the fist
+  const blade = (b, y, guard, grip, groove) => {
     const bl = new THREE.Group();
     bl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
-    put(bf, bl, M.hand[0], ya, M.hand[2]);
+    put(b, bl, M.hand[0], y, M.hand[2]);
     const part = (g, mat, z) => { const m = new THREE.Mesh(g, mat); m.position.z = z; m.castShadow = true; bl.add(m); };
-    part(new THREE.BoxGeometry(0.09, 0.044, 0.03), dark, 0.07);
-    part(new THREE.BoxGeometry(0.035, 0.035, 0.2), metal, -0.02);
+    part(new THREE.BoxGeometry(0.09, 0.044, 0.03), guard, 0.07);
+    part(new THREE.BoxGeometry(0.035, 0.035, 0.2), grip, -0.02);
     const g = new THREE.BoxGeometry(0.052, 0.022, len - 0.08, 1, 1, 2), a = g.attributes.position;
     for (let i = 0; i < a.count; i++) if (a.getZ(i) > 0.1) { a.setX(i, 0.012); a.setY(i, 0); }
     g.computeVertexNormals();
     part(g, edge, 0.08 + (len - 0.08) / 2);
-    const core = new THREE.BoxGeometry(0.014, 0.026, len - 0.2);     // a glowing groove down the middle
-    part(core, hotEdge, 0.08 + (len - 0.2) / 2);
-    // leg
-    ball(bt, metal, 0, yl, 0.92, 0.08);
-    limb(bt, main, 0, yl, 0.54, 0.89, [0.071, 0.069], [0.06, 0.056]);
-    ball(bs, dark, 0.004, yl, 0.50, 0.067);
-    limb(bs, metal, 0, yl, 0.10, 0.48, [0.05, 0.05], [0.04, 0.04]);
-    limb(bs, main, 0.012, yl, 0.16, 0.44, [0.047, 0.053], [0.042, 0.046]);
-    ball(bs, dark, 0, yl, 0.08, 0.043);                      // the ankle, and the foot that turns on it
-    const ankle = new THREE.Group(), foot = new THREE.Group();
-    foot.rotation.y = -M.foot_pitch;
-    put(bs, ankle, 0, yl, 0.08);
-    ankle.add(foot);
-    feet.push(ankle);
-    const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.12, 0.05), dark);
-    f1.position.set(0.05, 0, -0.055);
-    const f2 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.06), main);
-    f2.position.set(0.02, 0, -0.005);
-    f1.castShadow = f2.castShadow = true;
-    foot.add(f1, f2);
-  }
+    const core = new THREE.BoxGeometry(0.014, 0.026, len - 0.2), p = core.attributes.position, uv = core.attributes.uv;     // a glowing groove down the middle
+    for (let i = 0; i < p.count; i++) uv.setXY(i, p.getZ(i) * 5, (p.getX(i) + p.getY(i)) * 5);
+    part(core, groove, 0.08 + (len - 0.2) / 2);
+  };
+  const onFoot = (k, mesh, x, y, z) => {                     // from the ankle, along the sole
+    const at = new THREE.Vector3(x, y, z).applyAxisAngle(new THREE.Vector3(0, 1, 0), -M.foot_pitch);
+    mesh.position.copy(at); mesh.rotation.y = -M.foot_pitch; mesh.castShadow = true;
+    on[bodies.length + k].add(mesh);
+  };
+
+  const plain = () => {
+    // Every shape stays close to the one the physics uses (_CAPS in sim.py), so that what looks like a hit is one.
+    // pelvis, chest, head
+    limb(0, dark, 0, 0, 0.87, 1.05, [0.10, 0.15], [0.08, 0.10]);
+    box(0, metal, 0.09, 0, 0.95, 0.05, 0.10, 0.12);
+    ball(1, metal, 0, 0, 1.10, 0.09);
+    limb(1, metal, 0, 0, 1.10, 1.24, [0.09, 0.11], [0.08, 0.10]);
+    limb(1, main, 0, 0, 1.20, 1.40, [0.15, 0.152], [0.118, 0.125]);
+    limb(1, main, 0, 0, 1.40, 1.53, [0.085, 0.10], [0.15, 0.152]);
+    for (const s of [1, -1]) box(1, metal, 0, s * 0.165, 1.435, 0.07, 0.09, 0.05);      // collar bones
+    box(1, dark, -0.13, 0, 1.33, 0.06, 0.15, 0.18);
+    box(1, glow, 0.147, 0, 1.36, 0.02, 0.07, 0.07);
+    box(1, metal, 0, 0, 1.54, 0.09, 0.09, 0.08);
+    limb(HEAD, main, 0, 0, 1.57, 1.66, [0.102, 0.098], [0.075, 0.07]);
+    limb(HEAD, main, 0, 0, 1.66, 1.79, [0.08, 0.072], [0.102, 0.098]);
+    box(HEAD, glow, 0.093, 0, 1.70, 0.025, 0.12, 0.035);
+    box(HEAD, metal, 0.08, 0, 1.615, 0.045, 0.08, 0.045);
+    if (red) for (const s of [1, -1]) {            // horns
+      const h = put(HEAD, new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.09, 4), metal), 0.01, s * 0.062, 1.80);
+      h.rotation.set(Math.PI / 2 - s * 0.45, 0, 0);
+    } else {                                       // crest
+      box(HEAD, metal, -0.01, 0, 1.805, 0.13, 0.026, 0.05);
+    }
+
+    for (const [s, bu, bf, bt, bs] of [[1, 2, 3, 6, 7], [-1, 4, 5, 8, 9]]) {
+      const ya = s * 0.24, yl = s * 0.11;
+      // arm
+      ball(bu, dark, 0, ya, 1.43, 0.063);
+      limb(bu, main, 0, ya, 1.35, 1.475, [0.036, 0.036], [0.06, 0.058]);
+      limb(bu, metal, 0, ya, 1.18, 1.42, [0.05, 0.05], [0.04, 0.04]);
+      ball(bf, dark, 0, ya, 1.16, 0.054);
+      limb(bf, main, 0, ya, 0.92, 1.13, [0.042, 0.042], [0.048, 0.046]);
+      box(bf, metal, 0, ya, 0.885, 0.075, 0.07, 0.065);
+      blade(bf, ya, dark, metal, hotEdge);
+      // leg
+      ball(bt, metal, 0, yl, 0.92, 0.08);
+      limb(bt, main, 0, yl, 0.54, 0.89, [0.071, 0.069], [0.06, 0.056]);
+      ball(bs, dark, 0.004, yl, 0.50, 0.067);
+      limb(bs, metal, 0, yl, 0.10, 0.48, [0.05, 0.05], [0.04, 0.04]);
+      limb(bs, main, 0.012, yl, 0.16, 0.44, [0.047, 0.053], [0.042, 0.046]);
+      ball(bs, dark, 0, yl, 0.08, 0.043);                      // the ankle, and the foot that turns on it
+      onFoot(s < 0 ? 1 : 0, new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.12, 0.05), dark), 0.05, 0, -0.055);
+      onFoot(s < 0 ? 1 : 0, new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.06), main), 0.02, 0, -0.005);
+    }
+  };
   // hot metal where a part is being cut through; both halves show it once severed
   const hot = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.17, 0.02).multiplyScalar(1.7) }), wounds = [];
   const wound = (part, parent, child, at, size) => {
@@ -323,7 +332,19 @@ export function buildRobot(scene, M, color) {
   };
   wound(0, 1, HEAD, [0, 0, 1.56], 0.06);
   M.joints.forEach((J, j) => wound(j + 1, J.parent, J.child, J.anchor, [0.14, 0.085, 0.065, 0.085, 0.065, 0.09, 0.075, 0.09, 0.075][j]));
-  return { bodies, wounds, feet };
+  const looks = new Map();
+  const wear = (look = plain) => {
+    if (!looks.has(look)) {
+      const parts = on;
+      on = parts.map((g) => { const layer = new THREE.Group(); g.add(layer); return layer; });
+      looks.set(look, on);
+      look({ HEAD, put, box, ball, limb, blade, onFoot });
+      on = parts;
+    }
+    for (const [l, layers] of looks) for (const g of layers) g.visible = l === look;
+  };
+  wear();
+  return { bodies, wounds, feet, wear };
 }
 
 // ---- blade trails -----------------------------------------------------------------

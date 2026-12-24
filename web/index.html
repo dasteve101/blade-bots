@@ -17,9 +17,12 @@
           font: 13px/1.5 ui-monospace, "DejaVu Sans Mono", monospace; }
   .panel[hidden], .panel [hidden] { display: none !important; }
   .panel h1 { margin: 0 0 10px; font-size: 16px; letter-spacing: 1px; color: #e8a030; }
-  .panel label { display: grid; grid-template-columns: 60px 1fr; align-items: center; margin: 6px 0; }
+  .panel label, .panel .row { display: grid; grid-template-columns: 60px 1fr; align-items: center; margin: 6px 0; }
   .panel #ringRow { grid-template-columns: 60px 1fr 104px; gap: 0 8px; }
   .panel #ringRow input { width: 100%; min-width: 0; accent-color: #ff9a30; }
+  .panel .row { grid-template-columns: 60px 1fr 1fr; }
+  .panel .row select { min-width: 0; }
+  .panel .row select + select { margin-left: 6px; }
   .panel .check { grid-template-columns: 24px 1fr; }
   .panel select, .panel button { font: inherit; color: #f0e4d0; background: #33291f; border: 2px solid #6b5a48; padding: 4px 6px; }
   .panel button { width: 100%; margin-top: 8px; cursor: pointer; }
@@ -56,6 +59,10 @@
   <label>Run <select id="run"></select></label>
   <label><span class="red">Red</span> <select id="red"></select></label>
   <label><span class="blue">Blue</span> <select id="blue"></select></label>
+  <div class="row">Look
+    <select id="redLook" aria-label="Red's look"><option value="robot">Red robot</option><option value="santa">Santa</option></select>
+    <select id="blueLook" aria-label="Blue's look"><option value="robot">Blue robot</option><option value="grump">Grump</option></select>
+  </div>
   <label id="startRow" hidden>Start <select id="start"><option value="whole">Whole</option><option value="oneleg">One leg each</option></select></label>
   <label id="ringRow" hidden>Ring <input type="range" id="ring"> <span id="ringSize"></span></label>
   <label class="check"><input type="checkbox" id="gpu" checked> Run brains on WebGPU</label>
