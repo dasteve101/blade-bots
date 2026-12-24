@@ -21,6 +21,7 @@ WIN = 10.0                                                  # for winning by cut
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
 EVEN, SLOW, FADE = 15.0, 5.0, 20.0                          # s: a win pays extra before EVEN and less after, SLOW less at the time limit
+EARLY = 0.25                                                # but only this share of the extra, or they rush in without care
 # How far ahead they plan: a reward counts this much less for every decision (30 a second) it lies ahead, so half after
 # 4.6 s and a fifth after 10 s.
 GAMMA = 0.995
@@ -122,10 +123,12 @@ class FightEnv:
         return torch.stack((self.t * DT / EVEN - 1, self.haste() / SLOW), -1)[:, None].expand(-1, 2, -1)
 
     def haste(self):
-        """(n,) What the winner gets for being quick: decays exponentially, 0 at EVEN seconds, -SLOW when time runs out."""
+        """(n,) What the winner gets for being quick: decays exponentially, 0 at EVEN seconds, -SLOW when time runs out.
+        The part before EVEN is cut to a share, EARLY."""
         curve = lambda t: math.exp(-t / FADE)
         end = self.max_steps * DT
-        return SLOW * ((-self.t * DT / FADE).exp() - curve(EVEN)) / (curve(EVEN) - curve(end))
+        pay = SLOW * ((-self.t * DT / FADE).exp() - curve(EVEN)) / (curve(EVEN) - curve(end))
+        return torch.where(pay > 0, EARLY * pay, pay)
 
     def judge(self):
         """Who has lost (n,2), why (index into REASONS), and whether time ran out."""
