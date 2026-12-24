@@ -53,6 +53,7 @@ def tidy(out):
     return sorted([*out.glob("ckpt_*.pt"), *spar.glob("ckpt_*.pt")], key=number)
 
 
+TRUST = 0.95    # when judging moves: how far to rely on what really followed (1) rather than on the critic's guess a step later (0)
 PARTS = 4       # pieces a learning step is worked through in, to save memory
 
 
@@ -74,6 +75,7 @@ def main():
     ap.add_argument("--practice", type=float, default=None, help="share of fights that are get-up practice")
     ap.add_argument("--bound", type=float, default=0.03, help="pull on commands beyond the joint range")
     ap.add_argument("--gamma", type=float, default=GAMMA)
+    ap.add_argument("--foresight", type=float, default=TRUST, help="as TRUST, but for the critic's own lessons: nearer 1, it learns more from what really came later")
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--entropy", type=float, default=0.0005)
     ap.add_argument("--kl", type=float, default=0.02, help="how far behaviour may move in one generation (KL divergence)")
@@ -268,13 +270,14 @@ def main():
                     env.reset(end)
                 buf["val"][T] = brains.value(brains.norm(pack(env.obs())), told())
                 adv = torch.zeros(T, P, B, device=dev)
-                g_ = 0
+                ret = torch.zeros_like(adv)
+                g_ = far = 0
                 for t in reversed(range(T)):
                     nt = 1 - buf["done"][t]
                     delta = buf["rew"][t] + a.gamma * nt * buf["val"][t + 1] - buf["val"][t]
-                    g_ = delta + a.gamma * 0.95 * nt * g_
-                    adv[t] = g_
-                ret = adv + buf["val"][:T]
+                    g_ = delta + a.gamma * TRUST * nt * g_
+                    far = delta + a.gamma * a.foresight * nt * far
+                    adv[t], ret[t] = g_, far + buf["val"][t]
                 w = pack(learn)[None] * buf["live"]
             t1 = time.time()
 
