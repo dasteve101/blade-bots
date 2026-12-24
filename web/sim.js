@@ -309,7 +309,10 @@ export class Fight {
       const hub = add(x[b], qrot(q[b], this.hub[k])), axes = [qrot(q[b], [Math.cos(now[1]), 0, -Math.sin(now[1])]), qrot(q[b], [0, 1, 0])];
       const turn = (p) => axes.map((a) => cross(a, sub(p, hub)));        // how a point moves as the foot rolls and pitches
       const corners = [0, 1, 2, 3].map((c) => { const at = this.ground[rob * ng + 4 * k + c].p, p = add(x[b], qrot(q[b], this.turned(at, k, now))); return { at, p, turn: turn(p) }; });
-      feet.push({ rob, k, was, now, give, tau, free, corners, down: [] });
+      // a foot grips worse on its edge unless it is limp, see EDGE in sim.py
+      const near = corners.reduce((s, { p }) => s + (p[0] * p[0] + p[1] * p[1] < this.arena * this.arena && p[2] > -0.25 ? clamp(2 - p[2] / M.edge[2], 0, 1) : 0), 0);
+      const mu = M.mu_ground * (dead ? 1 : clamp(M.edge[0] + M.edge[1] * (near - 1), M.edge[0], 1));
+      feet.push({ rob, k, was, now, give, tau, free, corners, mu, down: [] });
     }
     // Contacts with the floor, also Jacobi
     this.ground.forEach((g, gi) => {
@@ -325,8 +328,8 @@ export class Fight {
       const prev = add(x0[b], qrot(q0[b], F ? this.turned(g.p, F.k, F.was) : g.p)), mv = sub(p, prev);
       mv[2] = 0;
       const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
-      const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt)) + soft(td)), M.mu_ground * ln);
-      gs.push({ b, r, ln, prev, p: g.p, rad: g.rad, held: mul(td, -lt), P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
+      const lt = Math.min(ml / (im[b] + dot(rt, symMul(S[b], rt)) + soft(td)), (F?.mu ?? M.mu_ground) * ln);
+      gs.push({ b, r, ln, prev, mu: F?.mu ?? M.mu_ground, p: g.p, rad: g.rad, held: mul(td, -lt), P: [-lt * td[0], -lt * td[1], ln - lt * td[2]] });
       F?.down.push({ g: gs.at(-1), depth, turn: corner.turn });
     });
     // the floor's torque turns each foot; past the motor's strength the ankle holds no more, and the foot gives way
@@ -388,7 +391,7 @@ export class Fight {
         mv[2] = 0; r[2] -= g.rad;
         const ml = Math.sqrt(Math.max(1e-14, dot(mv, mv))), td = mul(mv, 1 / ml), rt = cross(r, td);
         const want = mad(g.held, td, -ml / (im[b] + dot(rt, symMul(S[b], rt))));
-        const most = Math.min(1, (M.mu_ground * g.ln) / Math.sqrt(Math.max(1e-20, dot(want, want)))), held = mul(want, most);
+        const most = Math.min(1, (g.mu * g.ln) / Math.sqrt(Math.max(1e-20, dot(want, want)))), held = mul(want, most);
         g.P = mul(sub(held, g.held), 1 / gc[b]);
         g.r = r; g.held = held;
       }

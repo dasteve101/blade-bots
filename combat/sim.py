@@ -30,6 +30,10 @@ H = TICK / SUBSTEPS
 CHUNK = 2           # the policy emits this many ticks of joint targets at once
 GRAV = 9.81
 MU_GROUND = 1.0
+# A foot grips worse on its edge: with one corner down it holds EDGE[0] of that, and EDGE[1] more for each further corner, so
+# all of it from three. A corner counts in full within EDGE[2] m of the floor, and less up to twice that. Limp
+# feet always grip in full, or a dead robot creeps along on them.
+EDGE = (.5, .25, .01)
 MU_BODY = 0.3
 GRIPS = 2           # times per substep the floor grips again after the joints have moved
 KPAIRS = 12          # robot-vs-robot contacts tracked per env, besides the four pairs of blades
@@ -725,7 +729,10 @@ class Sim:
         ml = mv.square().sum(-1, keepdim=True).clamp_min(1e-14).sqrt()
         td = mv / ml
         rt = cross(r, td)
-        lt = torch.minimum(ml / (gim + dot(rt, sym_mul(gI, rt)) + soft(feet(td))), MU_GROUND * ln)
+        down = (feet(on * (2 + depth / EDGE[2])).clamp(0, 1)).sum(3, keepdim=True)
+        edge = torch.where(akp[..., None, :1] > 0, (EDGE[0] + EDGE[1] * (down - 1)).clamp(EDGE[0], 1), 1.0)
+        mu = MU_GROUND * rest(edge.expand(-1, -1, -1, 4, -1), 1.0)
+        lt = torch.minimum(ml / (gim + dot(rt, sym_mul(gI, rt)) + soft(feet(td))), mu * ln)
         P = ln * up - lt * td
         cnt = torch.zeros_like(x[..., :1]).index_add(1, self.gbody, touch.float()).clamp_min(1)
         # the floor's torque about each ankle turns the foot; past the motor's strength it holds no more, and the foot gives way
@@ -800,7 +807,7 @@ class Sim:
             rt = cross(r, td)
             want = held - td * ml / (gim + dot(rt, sym_mul(gI, rt)))
             size = want.square().sum(-1, keepdim=True).clamp_min(1e-20).sqrt()
-            want = want * (MU_GROUND * ln / size).clamp(max=1)
+            want = want * (mu * ln / size).clamp(max=1)
             P = (want - held) / cnt[:, self.gbody]
             held = want
             x = x.index_add(1, self.gbody, gim * P)

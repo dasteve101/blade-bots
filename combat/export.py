@@ -36,7 +36,7 @@ def model_json():
         stand_x=s.stand_x.tolist(), stand_q=s.stand_q.tolist(),
         arena=S.ARENA_R, tick=S.TICK, substeps=S.SUBSTEPS, h=S.H, chunk=S.CHUNK, grav=S.GRAV,
         parts=S.PARTS, tough=S.TOUGH, cap_part=S.CAP_PART, loose=S._LOOSE, limp=S.LIMP, beaten=S.BEATEN, down_seconds=S.DOWN_SECONDS, wriggle=S.WRIGGLE, wriggle_time=S.WRIGGLE_TIME, dead=S.DEAD, drag=S.DRAG, rise=S.RISE, turned=S.TURNED, tilted=S.TILTED, tilt_most=S.TILT_MOST, odd_show=S.ODD_SHOW,
-        mu_ground=S.MU_GROUND, mu_body=S.MU_BODY, grips=S.GRIPS, kpairs=S.KPAIRS,
+        mu_ground=S.MU_GROUND, edge=S.EDGE, mu_body=S.MU_BODY, grips=S.GRIPS, kpairs=S.KPAIRS,
         smooth=S.SMOOTH, hit_speed=S.HIT_SPEED, behind=S.BEHIND, joule=S.JOULE, hurt=S.HURT, slash_most=S.SLASH_MOST, stab=dict(speed=S.STAB_SPEED, tip=S.STAB_TIP, line=S.STAB_LINE, limb=S.STAB_LIMB, core=S.STAB_CORE), hit_cooldown=S.HIT_COOLDOWN, weight=S.WEIGHT,
         croucher=dict(zip(NAMES, tuned())),
         layers=[OBS_DIM, *HIDDEN, *[f"+{HIDDEN[-1]}"] * EXTRA, ACT_DIM]        # "+": adds to its input

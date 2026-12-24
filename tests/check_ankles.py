@@ -3,7 +3,7 @@ import math
 import torch
 from combat.env import FightEnv, OBS_DIM, ACT_DIM
 from combat.policy import Brains, grow, has_ankles, stack_fighters
-from combat.sim import ACT, ANKLE_HI, ANKLE_LO, ANKLE_TAU, CHUNK, GRAV, HINGES, MASS, NB, TICK, Sim
+from combat.sim import ACT, ANKLE_HI, ANKLE_LO, ANKLE_TAU, CHUNK, GRAV, HINGES, MASS, NB, TICK, Sim, qexp, qmul, qrot
 
 torch.manual_seed(0)
 torch.set_num_threads(2)
@@ -62,6 +62,32 @@ for i in range(24):
     s.tick(t)
     top = max(top, (s.x[:, 0, 2] - z).mean().item())
 check("pressing the toes down lifts the hips", 0.01 < top < 0.25, f"by {100 * top:.1f} cm")
+
+# grip: a robot sliding along fast, on locked feet, leaning so that it stands on fewer corners. The floor may push it back
+# with so much of the weight it carries.
+s.locked[:] = True
+
+
+def grip(roll, pitch):
+    s.reset(everyone, 0.0)
+    s.cut[:] = 0
+    lean = qexp(torch.tensor([roll, pitch, 0.])).expand(n, 2 * NB, 4)
+    s.x, s.q = qrot(lean, s.stand_x.repeat(1, 2, 1).expand(n, -1, -1)), qmul(lean, s.stand_q.repeat(1, 2, 1).expand(n, -1, -1))
+    s.x[:, NB:, 0] += 3                                     # out of each other's reach
+    s.x[..., 2] -= s.soles().amin(-1).repeat_interleave(NB, 1)
+    s.v[:], s.w[:] = 0, 0
+    s.v[..., 0] = 4.0
+    mean = lambda: (s.robots()[2] * m).sum(2) / m.sum()
+    v0 = mean()
+    s.tick(s.adef.expand(n, 2, ACT))                        # no longer, or it trips
+    d = mean() - v0
+    drag = 4.0 * (1 - 0.9998 ** 8)                          # the solver's own slight damping
+    return ((-d[..., 0] - drag) / (d[..., 2] + GRAV * TICK)).mean().item()
+
+
+flat, side, corner = grip(0, 0), grip(0.3, 0), grip(0.3, 0.25)
+check("a foot grips best when flat, 75% on its side edge, 50% on a corner", 0.8 < flat <= 1.01 and 0.7 < side < 0.78 and 0.46 < corner < 0.54, f"{flat:.2f}, {side:.2f}, {corner:.2f} of the weight carried")
+s.locked[:] = False
 
 # brains saved before there were ankles
 b = Brains(2)
