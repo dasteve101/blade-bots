@@ -21,13 +21,13 @@ WIN = 10.0                                                  # for winning by cut
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
 EVEN, SLOW, FADE = 15.0, 5.0, 20.0                          # s: a win pays in full until EVEN, then ever less, down to SLOW less at the time limit
-# How far ahead they plan: a reward counts this much less for every decision (30 a second) it lies ahead, so half after
-# 4.6 s and a fifth after 10 s.
-GAMMA = 0.995
+# How far ahead they plan: a reward counts this much less for every decision (30 a second) it lies ahead: 7% less for
+# every second, so half after 9 s and a fifth after 21 s.
+GAMMA = 0.9975
 # Each decision with more than the feet on the floor costs FLOOR[0], and FLOOR[1] more for every part that
 # touches, so that each one lifted pays at once. Lying there for good must still cost less than losing
 # (the sum is the cost / (1 - GAMMA)), or a fallen robot would rather give up: planning further ahead needs a smaller cost.
-FLOOR = (.005, .0016)
+FLOOR = (.0025, .0008)
 # What the motors spend, per joule, so that they choose their moves rather than thrash. At generation 16,850 a robot ran at
 # about 3.5 kW, which makes 0.5 for a fight of 15 s. Standing still must never pay better than winning.
 EFFORT = 1e-5
