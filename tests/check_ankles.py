@@ -114,6 +114,7 @@ x = torch.baddbmm(old["actor.b.2"], x, old["actor.w.2"]).view(2, n, CHUNK, HINGE
 check("and move everything else exactly as before", (x - out[..., :HINGES]).abs().max() < 1e-5, f"largest difference {(x - out[..., :HINGES]).abs().max():.1e}")
 
 # the critic is told the time and the opponent: grown critics start by ignoring both, and only the critic gets them
+e.t[:] = 900                                                 # 30 s in, when being slow already costs a win something
 told = torch.cat((e.clock(), torch.rand(n, 2, TOLD - 2)), -1).transpose(0, 1)
 g = Brains(2)
 g.load_state_dict(new)
