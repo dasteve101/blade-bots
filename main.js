@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import { buildWorld, buildRobot, Sparks, Trails, buildPost } from "./world.js";
 import { Hud } from "./hud.js";
-import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS } from "./sim.js";
+import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS, TAPS } from "./sim.js";
 import { makeBrains } from "./brain.js";
+import { croucher } from "./scripted.js";
 
 const $ = (id) => document.getElementById(id);
 const M = await (await fetch("data/model.json")).json();
@@ -10,7 +11,7 @@ const M = await (await fetch("data/model.json")).json();
 const renderer = new THREE.WebGLRenderer({ canvas: $("view"), antialias: false });
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFShadowMap;
-const { scene, flash, sky } = buildWorld(M.arena, renderer);
+const { scene, flash, sky, setDisc } = buildWorld(M.arena, renderer);
 const robots = [buildRobot(scene, M, "red"), buildRobot(scene, M, "blue")];
 const parts = robots.flatMap((r) => r.bodies.slice(0, 10)), heads = robots.map((r) => r.bodies[10]);
 const sparks = new Sparks(scene, M.arena), trails = new Trails(scene, M);
@@ -19,13 +20,12 @@ const hud = new Hud($("hud"));
 const camera = new THREE.PerspectiveCamera(72, 1, 0.05, 200);
 camera.up.set(0, 0, 1);
 
-// lines of picture: standard and sharp; the status bar keeps its own chunky pixels
-const LINES = [480, 720], HUD_LINES = 240;
-let res = 0;
+let picture = 480;                                          // height of the picture in pixels; less on slow machines
+const HUD_LINES = 240;
 function resize() {
   // in portrait, size by width instead so the status bar still fits
   const aspect = innerWidth / innerHeight, size = (n) => { const h = Math.round(Math.max(n, n / aspect)); return [Math.round(h * aspect), h]; };
-  const [w, h] = size(LINES[res]);
+  const [w, h] = size(picture);
   renderer.setPixelRatio(1);
   renderer.setSize(w, h, false);
   post.setSize(w, h);
@@ -86,19 +86,22 @@ function clang(pos, power, metal) {
 
 // ---- fight engine: physics and brains run here, a little ahead of playback --------
 const RULES = { seconds: 60, down: M.down_seconds, aftermath: 200 };
-const pick = { run: null, red: "latest", blue: "latest", gpu: true };
+const pick = { run: null, red: "latest", blue: "latest", gpu: true, start: "whole", ring: M.arena };
 let frames = [], head = 0, done = 0, over = false, result = null;
 let paused = false, speed = 1, names = ["", ""], notice = "LOADING", clashCool = 0, backend = "", session = 0;
 const score = { red: 0, blue: 0 };
 
 // "Latest" is the brain still in training, or in the published copy the newest one there
 const chosen = (side) => (pick[side] === "latest" && runs[pick.run]?.latest === false ? runs[pick.run].ckpts.at(-1) : pick[side]);
+const CROUCHER = "croucher";                              // follows a script, so it has no brain; any will do for the unused place
 async function loadBrain(side) {
-  const r = await fetch(`data/brains/${pick.run}/${chosen(side)}.${side}.bin`);
+  const name = pick[side] === CROUCHER ? runs[pick.run]?.ckpts[0] ?? "latest" : chosen(side);
+  const r = await fetch(`data/brains/${pick.run}/${name}.${side}.bin`);
   if (!r.ok) throw new Error("NO FIGHTERS YET - TRAIN FIRST");
   return new Float32Array(await r.arrayBuffer());
 }
 const label = (c) => {
+  if (pick[c] === CROUCHER) return "CROUCHER";
   const f = chosen(c), n = f === "latest" ? runs[pick.run]?.metrics.at(-1)?.iter : Number(f.slice(5));
   return Number.isFinite(n) ? `GEN ${n}` : "";
 };
@@ -109,7 +112,10 @@ async function newFight() {
   try {
     if (pick.red === "latest" || pick.blue === "latest") await loadState();
     const weights = await Promise.all([loadBrain("red"), loadBrain("blue")]);
-    const fight = new Fight(M), see = () => [fight.observe(0), fight.observe(1)];
+    const fight = new Fight(M, [pick.red === CROUCHER, pick.blue === CROUCHER], pick.ring);
+    // as in some training fights: each has lost a leg, left or right, at the hip or the knee
+    if (pick.start === "oneleg") for (const c of fight.cut) c[6 + Math.floor(Math.random() * 4)] = 1;
+    const see = () => [fight.observe(0), fight.observe(1)];
     const made = await makeBrains(M.layers, weights, see(), pick.gpu);
     brains = made.brains;
     if (!live()) return;
@@ -117,11 +123,14 @@ async function newFight() {
     $("backend").textContent = brains.name === "WEBGPU" ? "Brains are running on WebGPU." : `Brains are running on the CPU (${made.why}).`;
     frames = []; callout = null; head = 0; done = 0; over = false; result = null; notice = "";
     names = [label("red"), label("blue")];
+    const sides = [pick.red, pick.blue];
     sparks.clear();
+    setDisc(sparks.R = fight.arena);
     let after = 0;
     while (live() && !over) {
       if (frames.length - head > 45) { await new Promise((r) => setTimeout(r, 15)); continue; }
-      const acts = await brains.act(see()), n = fight.free.length;
+      const seen = see(), acts = await brains.act(seen), n = fight.free.length;
+      sides.forEach((s, r) => { if (s === CROUCHER) acts[r] = croucher(M, fight.free, seen[r], fight.t); });
       for (let k = 0; k < M.chunk; k++) {
         const ev = fight.tick(acts.map((a) => fight.actionToTarget(a.subarray(k * n, (k + 1) * n))));
         if (live()) frames.push(fight.frame(ev));
@@ -177,7 +186,12 @@ function severed(f, was) {
 function effects(f, was) {
   severed(f, was);
   for (let h = 0; h < 4; h++) {
-    const o = HITS + h * 4, d = f[o] * 60;                  // share of a part cut through, as a strength
+    const o = HITS + h * 4, d = f[o] * 60, tap = f[TAPS + h];      // share of a part cut through, as a strength
+    if (tap > 0) {                                         // it landed, but too soon after that blade's last cut
+      hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
+      sparks.burst(hitAt.x, hitAt.y, hitAt.z, 4 + Math.min(8, tap), [0.9, 0.85, 0.75], 1.6);
+      clang(hitAt, 0.05 + Math.min(12, tap) * 0.008, false);
+    }
     if (d <= 0) continue;
     if (f[STABS + h] && !(callout && head < callout.until)) callout = { text: `${h < 2 ? "RED" : "BLUE"} STABS`, color: h < 2 ? "#ff5038" : "#7098ff", until: head + 40 };
     hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
@@ -205,7 +219,7 @@ const locked = () => document.pointerLockElement === $("view");
 let touching = matchMedia("(hover: none) and (pointer: coarse)").matches;
 $("view").addEventListener("click", () => {
   wakeAudio();
-  if ($("menu").hidden && !touching) $("view").requestPointerLock()?.catch?.(() => {});
+  if ($("menu").hidden && $("info").hidden && !touching) $("view").requestPointerLock()?.catch?.(() => {});
 });
 document.addEventListener("pointerlockchange", () => { if (locked()) takeControl(); else keys.clear(); });
 function takeControl() {
@@ -258,7 +272,7 @@ $("view").addEventListener("wheel", (e) => { if (auto) { setZoom(zoom * Math.exp
 const MOVE = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyC"];
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
-  if (MOVE.includes(e.code) && $("menu").hidden) { takeControl(); e.preventDefault(); }
+  if (MOVE.includes(e.code) && $("menu").hidden && $("info").hidden) { takeControl(); e.preventDefault(); }
   keys.add(e.code);
   if (e.repeat) return;
   wakeAudio();
@@ -266,11 +280,11 @@ addEventListener("keydown", (e) => {
     case "KeyN": newFight(); break;
     case "KeyP": togglePause(); break;
     case "KeyF": cycleSpeed(); break;
-    case "KeyO": auto = spin = true; elev = 0.18; zoom = 1; break;
-    case "KeyV": res = (res + 1) % LINES.length; resize(); break;
+    case "KeyO": document.exitPointerLock?.(); auto = spin = true; elev = 0.18; zoom = 1; break;
     case "KeyH": showHud = !showHud; break;
     case "KeyK": sound = !sound; if (!sound) hush(); break;
     case "KeyM": toggleMenu(); break;
+    case "KeyI": toggleInfo(); break;
   }
 });
 function togglePause() { paused = !paused; $("tPause").textContent = paused ? "Play" : "Pause"; }
@@ -281,6 +295,7 @@ function cycleSpeed() {
 for (const [id, act] of [["tMenu", () => toggleMenu()], ["tNew", newFight], ["tPause", togglePause], ["tSlow", cycleSpeed]])
   $(id).onclick = (e) => { wakeAudio(); act(); e.currentTarget.blur(); };
 $("close").onclick = () => toggleMenu();
+$("about").onclick = $("infoClose").onclick = (e) => { e.currentTarget.blur(); toggleInfo(); };
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("blur", () => keys.clear());
 
@@ -321,7 +336,9 @@ async function loadState() {
   if (!pick.run || !runs[pick.run]) pick.run = runs[s.default] ? s.default : list[0] ?? s.default;
   fill($("run"), list.map((r) => [r, r]), pick.run);
   const c = (runs[pick.run]?.ckpts ?? []).slice().reverse().map((n) => [n, "Generation " + Number(n.slice(5))]);
-  for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], ...c], pick[k]);
+  $("startRow").hidden = $("ringRow").hidden = runs[pick.run]?.latest === false;       // only for watching training at home
+  const extra = runs[pick.run]?.latest === false ? [] : [[CROUCHER, "Croucher (scripted)"]];      // a training partner, not in the published copy
+  for (const k of ["red", "blue"]) fill($(k), [["latest", "Latest"], ...extra, ...c], pick[k]);
   chart(runs[pick.run]?.metrics ?? []);
 }
 function fill(sel, opts, value) {
@@ -332,9 +349,21 @@ function fill(sel, opts, value) {
 }
 $("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; $("run").blur(); score.red = score.blue = 0; newFight(); };
 for (const k of ["red", "blue"]) $(k).onchange = () => { pick[k] = $(k).value; $(k).blur(); score.red = score.blue = 0; newFight(); };
+$("start").onchange = () => { pick.start = $("start").value; $("start").blur(); score.red = score.blue = 0; newFight(); };
+const across = () => ($("ringSize").textContent = `${(2 * $("ring").value).toFixed(1)} m across`);
+Object.assign($("ring"), { min: 1.75, max: M.arena, step: 0.25, value: M.arena });
+across();
+$("ring").oninput = across;
+$("ring").onchange = () => { pick.ring = Number($("ring").value); $("ring").blur(); score.red = score.blue = 0; newFight(); };
 $("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
 $("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
+function toggleInfo() {
+  $("menu").hidden = true;
+  $("info").hidden = !$("info").hidden;
+  if (!$("info").hidden) { document.exitPointerLock?.(); keys.clear(); }
+}
 function toggleMenu() {
+  $("info").hidden = true;
   $("menu").hidden = !$("menu").hidden;
   if (!$("menu").hidden) { document.exitPointerLock(); keys.clear(); loadState(); }
 }
@@ -361,10 +390,10 @@ function chart(rows) {
 // ---- keep it smooth: a device that cannot manage the full picture gets a smaller one -----
 let slow = 0, seen = 0;
 function pace(dt) {
-  if (document.hidden || LINES[0] <= 300 || res) return;
+  if (document.hidden || picture <= 300) return;
   seen++; slow += dt > 0.03;
   if (seen < 90) return;
-  if (slow > 60) { LINES[0] = LINES[0] > 400 ? 360 : 300; resize(); }
+  if (slow > 60) { picture = picture > 400 ? 360 : 300; resize(); }
   seen = slow = 0;
 }
 
@@ -414,7 +443,7 @@ function loop(now) {
     bigColor: ended ? { red: "#ff5038", blue: "#7098ff" }[result.winner] ?? "#e8a030" : "#e8a030",
     sub: ended ? (result.reason === "knockdown" && result.legs ? "CUT OFF AT THE LEGS" : HOW[result.reason]) : "",
     hintLow: touching,          // the buttons sit at the top on phones
-    hint: notice || (!auto || !showHud || !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M FOR MENU"),
+    hint: notice || (!showHud ? "" : !auto ? "O - BACK TO CHASE VIEW" : !spin ? "" : touching ? "DRAG TO LOOK - PINCH TO ZOOM" : "CLICK TO FLY - WASD AND MOUSE - M MENU - I INFO"),
   });
 }
 await loadState();

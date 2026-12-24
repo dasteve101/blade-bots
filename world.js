@@ -114,47 +114,62 @@ export function buildWorld(R, renderer) {
   const flash = new THREE.PointLight(0xffb050, 0, 9, 1.4);
   scene.add(flash);
 
-  const disc = new THREE.CircleGeometry(R, 96);
-  const p = disc.attributes.position, uv = disc.attributes.uv;
-  for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 3, p.getY(i) / 3);
-  const floor = new THREE.Mesh(disc, new THREE.MeshStandardMaterial({ ...floorTexture(), bumpScale: 2.2, metalness: 0.25 }));
-  floor.receiveShadow = true;
-  scene.add(floor);
+  const steel = new THREE.MeshStandardMaterial({ ...floorTexture(), bumpScale: 2.2, metalness: 0.25 });
+  const hz = hazard(), stripes = new THREE.MeshStandardMaterial({ ...hz, bumpScale: 1, metalness: 0.2 });
+  const glow = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.36, 0.06).multiplyScalar(2.6) });
+  const rk = rock(), stone = new THREE.MeshStandardMaterial({ ...rk, bumpScale: 5, emissive: 0xffffff, emissiveIntensity: 1.6, side: THREE.DoubleSide });
+  let built = null;
+  // The disc, r metres in radius. Everything on it keeps its size, there is just less of it.
+  const setDisc = (r) => {
+    if (built?.r === r) return;
+    if (built) { scene.remove(built.group); built.group.traverse((m) => m.geometry?.dispose()); }
+    const group = new THREE.Group(), share = r / R;
+    built = { r, group };
+    scene.add(group);
 
-  const hz = hazard(); for (const t of Object.values(hz)) t.repeat.set(40, 1);
-  const ring = new THREE.RingGeometry(R - 0.32, R, 96, 1);
-  const rp = ring.attributes.position, ruv = ring.attributes.uv;
-  for (let i = 0; i < rp.count; i++) ruv.setXY(i, (i % 97) / 96, i >= rp.count / 2 ? 1 : 0);
-  const rim = new THREE.Mesh(ring, new THREE.MeshStandardMaterial({ ...hz, bumpScale: 1, metalness: 0.2 }));
-  rim.position.z = 0.004;
-  rim.receiveShadow = true;
-  scene.add(rim);
-  // warning lamps around the edge
-  const lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.2, 0.05), new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 0.36, 0.06).multiplyScalar(2.6) }), 32), put = new THREE.Object3D();
-  for (let i = 0; i < 32; i++) {
-    const a = ((i + 0.5) / 32) * 2 * Math.PI;
-    put.position.set(Math.cos(a) * (R - 0.02), Math.sin(a) * (R - 0.02), 0.0); put.rotation.z = a; put.updateMatrix();
-    lamps.setMatrixAt(i, put.matrix);
-  }
-  scene.add(lamps);
+    const disc = new THREE.CircleGeometry(r, 96);
+    const p = disc.attributes.position, uv = disc.attributes.uv;
+    for (let i = 0; i < p.count; i++) uv.setXY(i, p.getX(i) / 3, p.getY(i) / 3);
+    const floor = new THREE.Mesh(disc, steel);
+    floor.receiveShadow = true;
+    group.add(floor);
 
-  const rk = rock(); for (const t of Object.values(rk)) t.repeat.set(9, 1);
-  const under = new THREE.Mesh(new THREE.CylinderGeometry(R, R * 0.4, 4, 64, 6, true),
-    new THREE.MeshStandardMaterial({ ...rk, bumpScale: 5, emissive: 0xffffff, emissiveIntensity: 1.6, side: THREE.DoubleSide }));
-  const up = under.geometry.attributes.position;
-  for (let i = 0; i < up.count; i++) if (Math.abs(up.getY(i)) < 1.9) {   // rough, but the seam must still meet
-    const a = Math.atan2(up.getZ(i), up.getX(i)), k = 1 + 0.07 * Math.sin(a * 7 + up.getY(i) * 3) + 0.05 * Math.sin(a * 13 - up.getY(i) * 5);
-    up.setX(i, up.getX(i) * k); up.setZ(i, up.getZ(i) * k);
-  }
-  under.geometry.computeVertexNormals();
-  under.rotation.x = Math.PI / 2;
-  under.position.z = -2;
-  scene.add(under);
-  const base = new THREE.Mesh(new THREE.CircleGeometry(R * 0.4, 64), under.material);
-  const bp = base.geometry.attributes.position, buv = base.geometry.attributes.uv;
-  for (let i = 0; i < bp.count; i++) buv.setXY(i, bp.getX(i) / 5 / 9, bp.getY(i) / 5);   // undo the 9 repeats around the side
-  base.position.z = -4;
-  scene.add(base);
+    for (const t of Object.values(hz)) t.repeat.set(Math.round(40 * share), 1);
+    const ring = new THREE.RingGeometry(r - 0.32, r, 96, 1);
+    const rp = ring.attributes.position, ruv = ring.attributes.uv;
+    for (let i = 0; i < rp.count; i++) ruv.setXY(i, (i % 97) / 96, i >= rp.count / 2 ? 1 : 0);
+    const rim = new THREE.Mesh(ring, stripes);
+    rim.position.z = 0.004;
+    rim.receiveShadow = true;
+    group.add(rim);
+    // warning lamps around the edge
+    const n = Math.round(32 * share), lamps = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.2, 0.05), glow, n), put = new THREE.Object3D();
+    for (let i = 0; i < n; i++) {
+      const a = ((i + 0.5) / n) * 2 * Math.PI;
+      put.position.set(Math.cos(a) * (r - 0.02), Math.sin(a) * (r - 0.02), 0.0); put.rotation.z = a; put.updateMatrix();
+      lamps.setMatrixAt(i, put.matrix);
+    }
+    group.add(lamps);
+
+    const around = Math.max(2, Math.round(9 * share));
+    for (const t of Object.values(rk)) t.repeat.set(around, 1);
+    const under = new THREE.Mesh(new THREE.CylinderGeometry(r, r * 0.4, 4, 64, 6, true), stone);
+    const up = under.geometry.attributes.position;
+    for (let i = 0; i < up.count; i++) if (Math.abs(up.getY(i)) < 1.9) {   // rough, but the seam must still meet
+      const a = Math.atan2(up.getZ(i), up.getX(i)), k = 1 + 0.07 * Math.sin(a * 7 + up.getY(i) * 3) + 0.05 * Math.sin(a * 13 - up.getY(i) * 5);
+      up.setX(i, up.getX(i) * k); up.setZ(i, up.getZ(i) * k);
+    }
+    under.geometry.computeVertexNormals();
+    under.rotation.x = Math.PI / 2;
+    under.position.z = -2;
+    group.add(under);
+    const base = new THREE.Mesh(new THREE.CircleGeometry(r * 0.4, 64), stone);
+    const bp = base.geometry.attributes.position, buv = base.geometry.attributes.uv;
+    for (let i = 0; i < bp.count; i++) buv.setXY(i, bp.getX(i) / 5 / around, bp.getY(i) / 5);   // undo the repeats around the side
+    base.position.z = -4;
+    group.add(base);
+  };
+  setDisc(R);
 
   // the void: slow red and violet clouds, a fire far below, and stars
   const sky = new THREE.Group();
@@ -189,7 +204,7 @@ export function buildWorld(R, renderer) {
   sg.setAttribute("color", new THREE.BufferAttribute(col, 3));
   sky.add(new THREE.Points(sg, new THREE.PointsMaterial({ size: 1.5, sizeAttenuation: false, vertexColors: true, depthWrite: false })));
   scene.add(sky);
-  return { scene, flash, sky };
+  return { scene, flash, sky, setDisc };
 }
 
 // ---- robots -------------------------------------------------------------------
@@ -231,23 +246,27 @@ export function buildRobot(scene, M, color) {
     return put(b, new THREE.Mesh(g, mat), x, y, (z0 + z1) / 2);
   };
 
+  // Every shape stays close to the one the physics uses (_CAPS in sim.py), so that what looks like a hit is one.
   // pelvis, chest, head
   limb(0, dark, 0, 0, 0.87, 1.05, [0.10, 0.15], [0.08, 0.10]);
   box(0, metal, 0.09, 0, 0.95, 0.05, 0.10, 0.12);
   ball(1, metal, 0, 0, 1.10, 0.09);
   limb(1, metal, 0, 0, 1.10, 1.24, [0.09, 0.11], [0.08, 0.10]);
-  limb(1, main, 0, 0, 1.22, 1.50, [0.13, 0.20], [0.10, 0.13]);
-  box(1, dark, -0.15, 0, 1.38, 0.09, 0.22, 0.20);
-  box(1, glow, 0.128, 0, 1.38, 0.02, 0.07, 0.07);
+  limb(1, main, 0, 0, 1.20, 1.40, [0.15, 0.152], [0.118, 0.125]);
+  limb(1, main, 0, 0, 1.40, 1.53, [0.085, 0.10], [0.15, 0.152]);
+  for (const s of [1, -1]) box(1, metal, 0, s * 0.165, 1.435, 0.07, 0.09, 0.05);      // collar bones
+  box(1, dark, -0.13, 0, 1.33, 0.06, 0.15, 0.18);
+  box(1, glow, 0.147, 0, 1.36, 0.02, 0.07, 0.07);
   box(1, metal, 0, 0, 1.54, 0.09, 0.09, 0.08);
-  limb(HEAD, main, 0.01, 0, 1.57, 1.79, [0.09, 0.075], [0.10, 0.09]);
-  box(HEAD, glow, 0.103, 0, 1.70, 0.02, 0.13, 0.035);
-  box(HEAD, metal, 0.09, 0, 1.61, 0.05, 0.09, 0.05);
+  limb(HEAD, main, 0, 0, 1.57, 1.66, [0.102, 0.098], [0.075, 0.07]);
+  limb(HEAD, main, 0, 0, 1.66, 1.79, [0.08, 0.072], [0.102, 0.098]);
+  box(HEAD, glow, 0.093, 0, 1.70, 0.025, 0.12, 0.035);
+  box(HEAD, metal, 0.08, 0, 1.615, 0.045, 0.08, 0.045);
   if (red) for (const s of [1, -1]) {            // horns
-    const h = put(HEAD, new THREE.Mesh(new THREE.ConeGeometry(0.03, 0.17, 4), metal), 0.02, s * 0.11, 1.83);
+    const h = put(HEAD, new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.09, 4), metal), 0.01, s * 0.062, 1.80);
     h.rotation.set(Math.PI / 2 - s * 0.45, 0, 0);
   } else {                                       // crest
-    box(HEAD, metal, -0.02, 0, 1.84, 0.20, 0.03, 0.10);
+    box(HEAD, metal, -0.01, 0, 1.805, 0.13, 0.026, 0.05);
   }
 
   const dir = new THREE.Vector3(M.tip[0] - M.hand[0], 0, M.tip[2] - M.hand[2]);
@@ -256,20 +275,20 @@ export function buildRobot(scene, M, color) {
   for (const [s, bu, bf, bt, bs] of [[1, 2, 3, 6, 7], [-1, 4, 5, 8, 9]]) {
     const ya = s * 0.24, yl = s * 0.11;
     // arm
-    ball(bu, dark, 0, ya, 1.45, 0.10);
-    box(bu, main, 0, ya + s * 0.03, 1.50, 0.18, 0.13, 0.07);
+    ball(bu, dark, 0, ya, 1.43, 0.063);
+    limb(bu, main, 0, ya, 1.35, 1.475, [0.036, 0.036], [0.06, 0.058]);
     limb(bu, metal, 0, ya, 1.18, 1.42, [0.05, 0.05], [0.04, 0.04]);
-    ball(bf, dark, 0, ya, 1.16, 0.06);
-    limb(bf, main, 0, ya, 0.93, 1.13, [0.045, 0.045], [0.06, 0.055]);
-    box(bf, metal, 0.01, ya, 0.88, 0.09, 0.08, 0.08);
+    ball(bf, dark, 0, ya, 1.16, 0.054);
+    limb(bf, main, 0, ya, 0.92, 1.13, [0.042, 0.042], [0.048, 0.046]);
+    box(bf, metal, 0, ya, 0.885, 0.075, 0.07, 0.065);
     // blade: a flattened spike fixed to the fist
     const bl = new THREE.Group();
     bl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
     put(bf, bl, M.hand[0], ya, M.hand[2]);
     const part = (g, mat, z) => { const m = new THREE.Mesh(g, mat); m.position.z = z; m.castShadow = true; bl.add(m); };
-    part(new THREE.BoxGeometry(0.15, 0.05, 0.035), dark, 0.07);
+    part(new THREE.BoxGeometry(0.09, 0.044, 0.03), dark, 0.07);
     part(new THREE.BoxGeometry(0.035, 0.035, 0.2), metal, -0.02);
-    const g = new THREE.BoxGeometry(0.075, 0.022, len - 0.08, 1, 1, 2), a = g.attributes.position;
+    const g = new THREE.BoxGeometry(0.052, 0.022, len - 0.08, 1, 1, 2), a = g.attributes.position;
     for (let i = 0; i < a.count; i++) if (a.getZ(i) > 0.1) { a.setX(i, 0.012); a.setY(i, 0); }
     g.computeVertexNormals();
     part(g, edge, 0.08 + (len - 0.08) / 2);
@@ -277,14 +296,14 @@ export function buildRobot(scene, M, color) {
     part(core, hotEdge, 0.08 + (len - 0.2) / 2);
     // leg
     ball(bt, metal, 0, yl, 0.92, 0.08);
-    limb(bt, main, 0, yl, 0.54, 0.89, [0.08, 0.075], [0.06, 0.055]);
-    ball(bs, dark, 0.01, yl, 0.50, 0.075);
+    limb(bt, main, 0, yl, 0.54, 0.89, [0.071, 0.069], [0.06, 0.056]);
+    ball(bs, dark, 0.004, yl, 0.50, 0.067);
     limb(bs, metal, 0, yl, 0.10, 0.48, [0.05, 0.05], [0.04, 0.04]);
-    limb(bs, main, 0.025, yl, 0.16, 0.44, [0.05, 0.06], [0.045, 0.05]);
+    limb(bs, main, 0.012, yl, 0.16, 0.44, [0.047, 0.053], [0.042, 0.046]);
     const foot = new THREE.Group();
     foot.rotation.y = -M.foot_pitch;
     put(bs, foot, 0, yl, 0.08);
-    const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.13, 0.05), dark);
+    const f1 = new THREE.Mesh(new THREE.BoxGeometry(0.29, 0.12, 0.05), dark);
     f1.position.set(0.05, 0, -0.055);
     const f2 = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.11, 0.06), main);
     f2.position.set(0.02, 0, -0.005);
