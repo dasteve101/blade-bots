@@ -53,6 +53,9 @@ def tidy(out):
     return sorted([*out.glob("ckpt_*.pt"), *spar.glob("ckpt_*.pt")], key=number)
 
 
+PARTS = 4       # pieces a learning step is worked through in, to save memory
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="main")
@@ -289,24 +292,29 @@ def main():
                 perm = torch.randperm(M, device=dev)
                 for i in range(a.minibatches):
                     ix = perm[i * mb:(i + 1) * mb]
-                    s = {k: v[:, ix] for k, v in F_.items()}
-                    mu, std = brains.actor(s["obs"]), brains.std()
-                    lp = logp_of(mu, std, s["act"])
-                    lr_ = lp - s["logp"]
-                    ratio = lr_.clamp(-10, 10).exp()
-                    ww = s["w"] / s["w"].sum(1, keepdim=True)
-                    pg = -(torch.minimum(ratio * s["adv"], ratio.clamp(.8, 1.2) * s["adv"]) * ww).sum()
-                    v = brains.value(s["obs"], s["told"])
-                    vl = ((v - s["ret"]).square() * ww).sum()
-                    bound = ((mu.abs() - 1.1).clamp_min(0).square().sum(-1) * ww).sum()
-                    loss = pg + 0.5 * vl - a.entropy * std.log().sum() + a.bound * bound
+                    whole = F_["w"][:, ix].sum(1, keepdim=True)
                     opt.zero_grad(set_to_none=True)
-                    loss.backward()
+                    kl_, vl_ = 0, 0
+                    for part in ix.chunk(PARTS):            # adds up to the same step as all at once, in less memory
+                        s = {k: v[:, part] for k, v in F_.items()}
+                        mu, std = brains.actor(s["obs"]), brains.std()
+                        lp = logp_of(mu, std, s["act"])
+                        lr_ = lp - s["logp"]
+                        ratio = lr_.clamp(-10, 10).exp()
+                        ww = s["w"] / whole
+                        pg = -(torch.minimum(ratio * s["adv"], ratio.clamp(.8, 1.2) * s["adv"]) * ww).sum()
+                        v = brains.value(s["obs"], s["told"])
+                        vl = ((v - s["ret"]).square() * ww).sum()
+                        bound = ((mu.abs() - 1.1).clamp_min(0).square().sum(-1) * ww).sum()
+                        loss = pg + 0.5 * vl - a.entropy * std.log().sum() * len(part) / len(ix) + a.bound * bound
+                        loss.backward()
+                        with torch.no_grad():
+                            kl_ = kl_ + (((ratio - 1) - lr_) * ww).sum() / P
+                            vl_ = vl_ + vl.detach() / P
                     torch.nn.utils.clip_grad_norm_(brains.parameters(), 1.0)
                     opt.step()
-                    with torch.no_grad():
-                        kls.append((((ratio - 1) - lr_) * ww).sum() / P)
-                        vls.append(vl.detach() / P)
+                    kls.append(kl_)
+                    vls.append(vl_)
                 kl = torch.stack(kls[-a.minibatches:]).mean().item()
                 if kl > a.kl:
                     lr = max(lr / 1.5, 2e-5)
