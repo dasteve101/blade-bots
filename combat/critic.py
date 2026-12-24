@@ -22,12 +22,13 @@ from .policy import KINDS, TOLD, Brains, grow, has_ankles, stack_fighters
 from .sim import DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TILTED, TURNED
 
 BINS = ((0, .8), (.8, 1.6), (1.6, 3), (3, 5), (5, 8), (8, 12), (12, 20))
-JOBS, FIGHTS, LONGEST = 4, 64, 40.0      # processes, fights in each, and the seconds after which a fight is left out
+JOBS = (0, 2, 1, 3, 5, 7)                # a process each. Twice as many odd ones, as only one side of their fights is scored
+FIGHTS, LONGEST = 64, 40.0               # fights in each, and the seconds after which a fight is left out
 
 
 def play(state, run, seed, out):
     """Even jobs: red and blue against each other. Odd ones: each half the time against generations kept earlier."""
-    torch.set_num_threads(2)
+    torch.set_num_threads(1)
     torch.manual_seed(seed)
     it = state["meta"]["iter"]
     state = state["brains"]
@@ -86,11 +87,15 @@ def play(state, run, seed, out):
         live = (ends >= t)
         true[t], left[t] = follow, torch.where(live, (ends - t) * DT, -1.0)
     fight = (torch.arange(n) + n * seed).expand(len(guess), 2, n)
+    color = torch.arange(2)[:, None].expand_as(guess)
     keep = (left[:, None] >= 0) & learn
-    torch.save(dict(guess=guess[keep], true=true[keep], left=left[:, None].expand_as(guess)[keep], fight=fight[keep], done=int(done.sum())), out)
+    torch.save(dict(guess=guess[keep], true=true[keep], left=left[:, None].expand_as(guess)[keep], fight=fight[keep], color=color[keep], done=int(done.sum())), out)
 
 
-def score(parts):
+def score(parts, color=None):
+    """Of both critics together, or of red's (0) or blue's (1) alone."""
+    if color is not None:
+        parts = [{k: v if k == "done" else v[p["color"] == color] for k, v in p.items()} for p in parts]
     x, y, left = (torch.cat([p[k] for p in parts]) for k in ("guess", "true", "left"))
     fight = torch.cat([p["fight"] for p in parts])
     out = {}
@@ -113,19 +118,22 @@ def check(path, run):
         copy.write_bytes(Path(path).read_bytes())            # training may replace the file meanwhile
         it = torch.load(copy, map_location="cpu", weights_only=True)["meta"]["iter"]
         env = dict(os.environ, HIP_VISIBLE_DEVICES="-1")
-        jobs = [subprocess.Popen([sys.executable, "-m", "combat.critic", "--run", run, "--job", str(k), str(copy), f"{tmp}/{k}.pt"], env=env) for k in range(JOBS)]
+        jobs = [subprocess.Popen([sys.executable, "-m", "combat.critic", "--run", run, "--job", str(k), str(copy), f"{tmp}/{k}.pt"], env=env) for k in JOBS]
         if any([j.wait() for j in jobs]):
             raise RuntimeError("a job failed")
-        parts = [torch.load(f"{tmp}/{k}.pt", weights_only=True) for k in range(JOBS)]
-    return dict(iter=it, time=time.strftime("%Y-%m-%d %H:%M"), finished=sum(p["done"] for p in parts), played=JOBS * FIGHTS, took=round(time.time() - t0),
-                rival=score(parts[0::2]), older=score(parts[1::2]))
+        parts = [torch.load(f"{tmp}/{k}.pt", weights_only=True) for k in JOBS]
+    versus, older = ([p for p, k in zip(parts, JOBS) if k % 2 == odd] for odd in (0, 1))
+    return dict(iter=it, time=time.strftime("%Y-%m-%d %H:%M"), finished=sum(p["done"] for p in parts), played=len(JOBS) * FIGHTS, took=round(time.time() - t0),
+                rival=score(versus), older=score(older),
+                red=dict(rival=score(versus, 0), older=score(older, 0)), blue=dict(rival=score(versus, 1), older=score(older, 1)))
 
 
 def show(rec):
     print(f"generation {rec['iter']} at {rec['time']}: {rec['finished']} of {rec['played']} fights decided, in {rec['took']} s", flush=True)
-    for who in ("rival", "older"):
-        for k, v in rec[who].items():
-            print(f"  against {who}, {k:>6} s before: explains {v['explained']:6.0%}, follows {v['follows']:.2f}, predicted {v['guess']:6.2f}, real {v['true']:6.2f}  ({v['fights']} fights)", flush=True)
+    for color in ("red", "blue"):
+        for who in ("rival", "older"):
+            for k, v in rec[color][who].items():
+                print(f"  {color:>4} against {who}, {k:>6} s before: explains {v['explained']:6.0%}, follows {v['follows']:.2f}, predicted {v['guess']:6.2f}, real {v['true']:6.2f}  ({v['fights']} fights)", flush=True)
 
 
 def main():
