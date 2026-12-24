@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { buildWorld, buildRobot, Sparks, Trails, buildPost } from "./world.js";
+import { santa, grump } from "./looks.js";
 import { Hud } from "./hud.js";
 import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS, TAPS, FEET } from "./sim.js";
 import { makeBrains } from "./brain.js";
@@ -360,6 +361,9 @@ Object.assign($("ring"), { min: 1.75, max: M.arena, step: 0.25, value: M.arena }
 across();
 $("ring").oninput = across;
 $("ring").onchange = () => { pick.ring = Number($("ring").value); $("ring").blur(); score.red = score.blue = 0; newFight(); };
+// costumes change on the spot, without a new fight
+const LOOKS = { santa, grump };
+["redLook", "blueLook"].forEach((id, r) => ($(id).onchange = () => { robots[r].wear(LOOKS[$(id).value]); $(id).blur(); }));
 $("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
 $("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
 function toggleInfo() {
