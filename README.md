@@ -48,7 +48,8 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 - You lose when you are beheaded, cut in half, left with no arms, off the edge,
   or lying still for 4 seconds with more than your feet on the floor. Any real movement starts that count again, so a robot
   that wriggles has to be finished off. Crouching is fine. A fight lasts a minute at most, and in training a quick win
-  pays more than a slow one. About a third of training fights are on
+  pays more than a slow one. Cuts earn nothing in themselves; landing a stab or a kick earns a little.
+  About a third of training fights are on
   smaller discs, and going over the edge costs most, so that they learn to push.
 - In training, and when watched at home, robots start facing any way and many lean by up to 45 degrees, so they have to
   find their balance and their opponent. The published site starts them upright and face to face. In training some also start lying down, and they can lie still for 10 seconds before they lose, so that they learn to

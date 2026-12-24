@@ -7,9 +7,6 @@ ACT_DIM = ACT * CHUNK
 OBS_DIM = 289
 DT = TICK * CHUNK
 REASONS = ["none", "beheaded", "halved", "disarmed", "ringout", "knockdown", "timeout"]
-# Reward for cutting each part all the way off, paid as the cut deepens. The other robot
-# loses exactly as much. Small next to a win: the cuts in a whole fight come to about 2.
-VALUE = [1.5, 1.5, .625, .5, .625, .5, 1., .875, 1., .875]
 
 
 def to_frame(yaw_c, yaw_s, v):
@@ -24,9 +21,13 @@ WIN = 10.0                                                  # for winning by cut
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
 EVEN, SLOW, FADE = 15.0, 5.0, 20.0                          # s: a win pays extra before EVEN and less after, SLOW less at the time limit
-# Each decision (30 a second) with more than the feet on the floor costs FLOOR[0], and FLOOR[1] more for every part that
-# touches, so that each one lifted pays at once. Lying there for good still costs less than losing.
-FLOOR = (.01, .004)
+# How far ahead they plan: a reward counts this much less for every decision (30 a second) it lies ahead, so half after
+# 4.6 s and a fifth after 10 s.
+GAMMA = 0.995
+# Each decision with more than the feet on the floor costs FLOOR[0], and FLOOR[1] more for every part that
+# touches, so that each one lifted pays at once. Lying there for good must still cost less than losing
+# (the sum is the cost / (1 - GAMMA)), or a fallen robot would rather give up: planning further ahead needs a smaller cost.
+FLOOR = (.005, .002)
 STRIKE = 1.5                                                # hips this close (m) can reach each other with a blade
 
 
@@ -42,7 +43,6 @@ class FightEnv:
         self.worst = torch.zeros(n, 2, device=device)       # highest the count got since each was last properly up
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
         self.lost_parts = torch.zeros(n, 2, device=device)
-        self.value = torch.tensor(VALUE, device=device)
         self._obs = torch.compile(self._observe, dynamic=False) if compile else self._observe
         self.sim.reset(torch.ones(n, dtype=torch.bool, device=device), noise)
         self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
@@ -142,11 +142,10 @@ class FightEnv:
         s = self.sim
         after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
-        gain, kick, kicks, stabs = 0, 0, 0, 0
+        kick, kicks, stabs = 0, 0, 0
         events = []
         for k in range(CHUNK):
             ev = s.tick(s.action_to_target(a[:, :, k]))
-            gain = gain + (ev["cuts"] * self.value).sum(-1).flip(1)      # by attacker
             kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
             kicks = kicks + (ev["kick"] > 0)
             stabs = stabs + ev["stab"].sum(-1)
@@ -193,9 +192,9 @@ class FightEnv:
         # no pay for how it stands or where it looks, so that it can try any position
         reward = (self.poise * tall * up.clamp(0, 1)          # first lesson only
                   - FLOOR[0] * floor - FLOOR[1] * touching    # only feet belong on the floor
-                  + 0.04 * kick                               # a small nudge to use the legs: 0.2 at most
-                  + 0.3 * stabs                               # and to try the point of the blade
-                  + gain - gain.flip(1)
+                  # cuts pay nothing in themselves, only the win they lead to
+                  + 0.08 * kick                               # a small nudge to use the legs: 0.4 at most
+                  + 0.6 * stabs                               # and to try the point of the blade
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))

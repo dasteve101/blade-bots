@@ -14,7 +14,7 @@ from pathlib import Path
 
 import torch
 
-from .env import DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
+from .env import GAMMA, DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import Brains, Nudges, actor_params, stack_fighters, grow, grow_opt
 from .scripted import Croucher
 from .sim import CHUNK, DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TICK, TILTED, TURNED
@@ -70,7 +70,7 @@ def main():
     ap.add_argument("--spread", type=float, default=0.3, help="size of an untrained brain's random commands")
     ap.add_argument("--practice", type=float, default=None, help="share of fights that are get-up practice")
     ap.add_argument("--bound", type=float, default=0.03, help="pull on commands beyond the joint range")
-    ap.add_argument("--gamma", type=float, default=0.99)
+    ap.add_argument("--gamma", type=float, default=GAMMA)
     ap.add_argument("--lr", type=float, default=3e-4)
     ap.add_argument("--entropy", type=float, default=0.0005)
     ap.add_argument("--kl", type=float, default=0.02, help="how far behaviour may move in one generation (KL divergence)")
