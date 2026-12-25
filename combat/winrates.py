@@ -8,7 +8,7 @@ each other's place. Then it waits for the next generation to be kept, and plays 
 
 Whole batches go into runs/main/fights.jsonl as they finish, so it can be stopped at any time. All pairs get some fights
 before any gets them all. The local viewer shows how far they are. The public site shows runs/main/winrates.json, which
-gets a generation once all its fights are done.
+starts with everything up to FIRST and then gets each generation once all its fights are done.
 """
 import argparse
 import json
@@ -27,6 +27,7 @@ from .train import milestone
 RUN = Path(__file__).resolve().parent.parent / "runs" / "main"
 FIGHTS, BATCH, LEVELS, SLOTS = 1000, 50, (100, 300, 1000), 256       # levels: all pairs reach one before any goes on to the next; slots: fights going on at once in each process
 LOG, TABLE = "fights.jsonl", "winrates.json"
+FIRST = 25000                                               # the site gets no chart before one that goes up to this generation
 
 
 def generations(run=RUN):
@@ -205,7 +206,7 @@ def main():
             ready = ready[:-1]
         if ready != shown:
             shown = ready
-            if ready:
+            if ready and (a.gens or ready[-1] >= FIRST):
                 write(a.run / TABLE, table(done, {f: b for f, b in same.items() if f[0] in ready}))
             print(f"{time.strftime('%F %T')} all fights are done up to generation {ready[-1] if ready else None} ({time.time() - t0:.0f} s)", flush=True)
         if a.gens and ready == gens:
