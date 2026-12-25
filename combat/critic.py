@@ -19,7 +19,7 @@ import torch
 
 from .env import DT, GAMMA, FightEnv
 from .policy import KINDS, TOLD, Brains, grow, has_ankles, stack_fighters
-from .sim import DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TILTED, TURNED
+from .sim import DOWN_TRAIN, SMALL_SHARE, TILTED, TURNED
 
 BINS = ((0, .8), (.8, 1.6), (1.6, 3), (3, 5), (5, 8), (8, 12), (12, 20))
 JOBS = (0, 2, 1, 3, 5, 7)                # a process each. Twice as many odd ones, as only one side of their fights is scored
@@ -38,7 +38,7 @@ def play(state, run, seed, out):
     env = FightEnv(FIGHTS, "cpu", compile=False, down_limit=DOWN_TRAIN)
     sim, n = env.sim, FIGHTS
     sim.practice = sim.odd_start = 0.0
-    sim.small, sim.tilted, sim.one_leg, sim.turned = SMALL_SHARE, TILTED, ONE_LEG, TURNED
+    sim.small, sim.tilted, sim.turned = SMALL_SHARE, TILTED, TURNED
     foe = torch.zeros(n, 2, TOLD - 2)
     learn = torch.ones(2, n, dtype=torch.bool)
     old = None

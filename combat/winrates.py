@@ -59,7 +59,7 @@ def work(run, tasks, results, seed, slots, compile):
     torch.manual_seed(seed)
     env = FightEnv(slots, "cpu", compile=compile, noise=0.6)
     s = env.sim
-    s.small = s.odd_start = s.practice = s.one_leg = s.tilted = s.turned = 0.0
+    s.small = s.odd_start = s.practice = s.tilted = s.turned = 0.0
     brains, left, tally = {}, [], {}                         # fights waiting to start; [a won, b won, drawn] of batches going on
     fight, who = [None] * slots, torch.full((slots, 2), -1)
     ids, more = [], True

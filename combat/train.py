@@ -17,7 +17,7 @@ import torch
 from .env import GAMMA, DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import KINDS, TOLD, Brains, Nudges, actor_params, stack_fighters, grow, grow_opt, has_ankles
 from .scripted import Croucher
-from .sim import CHUNK, DOWN_TRAIN, ONE_LEG, SMALL_SHARE, TICK, TILTED, TURNED
+from .sim import CHUNK, DOWN_TRAIN, SMALL_SHARE, TICK, TILTED, TURNED
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
 
@@ -61,8 +61,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default="main")
     ap.add_argument("--envs", type=int, default=4096)
-    ap.add_argument("--opponents", type=int, default=8, help="how many past fighters to face at a time")
-    ap.add_argument("--scripted", type=int, default=0, help="how many of those places the scripted croucher has")
+    ap.add_argument("--opponents", type=int, default=8, help="how many other fighters to face at a time")
+    ap.add_argument("--scripted", action="store_true", help="the scripted croucher may be one of them")
     ap.add_argument("--style", choices=("stab", "kick"), help="raise a specialist to spar against")
     ap.add_argument("--horizon", type=int, default=24)
     ap.add_argument("--epochs", type=int, default=4)
@@ -136,7 +136,7 @@ def main():
         env.poise = 0.12 if n == 1 else 0.0
         env.finish = n == 3
         env.sim.small = SMALL_SHARE if n == 3 else 0.0
-        env.sim.tilted, env.sim.one_leg, env.sim.turned = (TILTED, ONE_LEG, TURNED) if n == 3 else (0.0, 0.0, 0.0)
+        env.sim.tilted, env.sim.turned = (TILTED, TURNED) if n == 3 else (0.0, 0.0)
     set_lesson(lesson)
     env.sim.reach = reach
     falls, cuts = 1.0, 0.0                              # running share of fights lost by falling, parts cut per fight
@@ -155,28 +155,33 @@ def main():
     rows = torch.arange(start, N, device=dev).view(G, ng)
     side = torch.arange(G, device=dev) % 2
     learn = torch.ones(N, 2, device=dev)
-    # The croucher keeps the first places for good, one red and one blue by turns, so no fight changes hands half way.
-    ns = a.scripted
-    croucher = Croucher(env.sim) if ns else None
-    for g in range(ns):
-        env.sim.steady[rows[g], g % 2] = True
+    croucher, low = Croucher(env.sim), None              # low: the group that faces it, if it is drawn
 
     foe = torch.zeros(N, 2, TOLD - 2, device=dev)        # what each robot faces, for the critic
     foe[..., 0] = 1
     told = lambda: pack(torch.cat((env.clock(), foe), -1))
 
     def draw_opponents():
-        # every saved generation is as likely as any other, from the untrained first to the newest
-        # specialists, if there are any, always get one place each
-        fixed = sorted((out / "specialists").glob("*.pt"))[:G // 2]
-        k = G - ns - len(fixed)
-        who = fixed + (random.sample(pool, k) if len(pool) >= k else random.choices(pool, k=k))
-        random.shuffle(who)                                 # the place decides whether it plays red or blue
-        who = who[:1] * ns + who                            # any brain will do where the croucher plays
-        picks = [(torch.load(f, map_location=dev, weights_only=True)["brains"], g % 2) for g, f in enumerate(who)]
+        # every saved generation, from the untrained first to the newest, every specialist and the croucher are equally likely
+        nonlocal low
+        fixed = sorted((out / "specialists").glob("*.pt"))
+        every = pool + fixed + [None] * a.scripted          # None: the croucher
+        who = random.sample(every, G) if len(every) >= G else random.choices(pool, k=G)      # the place decides whether it plays red or blue
+        was, low = low, who.index(None) if None in who else None
+        if was != low:                                      # it starts from its own stance, so those fights begin again
+            again = torch.zeros(N, dtype=torch.bool, device=dev)
+            env.sim.steady[:] = False
+            for g in (was, low):
+                if g is not None:
+                    again[rows[g]] = True
+            if low is not None:
+                env.sim.steady[rows[low], low % 2] = True
+            env.reset(again)
+        # any brain will do where the croucher plays
+        picks = [(torch.load(f or pool[-1], map_location=dev, weights_only=True)["brains"], g % 2) for g, f in enumerate(who)]
         for g, (saved, _) in enumerate(picks):              # fighters from before there were ankles, and the croucher, have rigid feet
-            env.sim.locked[rows[g], g % 2] = g < ns or not has_ankles(saved)
-            kind = "croucher" if g < ns else "specialist" if who[g] in fixed else "older"
+            env.sim.locked[rows[g], g % 2] = g == low or not has_ankles(saved)
+            kind = "croucher" if g == low else "specialist" if who[g] in fixed else "older"
             foe[rows[g]] = 0
             foe[rows[g], :, KINDS.index(kind)] = 1
             if kind == "older":
@@ -232,8 +237,8 @@ def main():
                     if frozen is not None:
                         fo = o[rows, side[:, None].expand(G, ng)]
                         fa = frozen.act(fo, sample=False)
-                        if ns:
-                            fa[:ns] = croucher.act(fo[:ns], env.t[rows[:ns]] * DT)
+                        if low is not None:
+                            fa[low] = croucher.act(fo[low][None], env.t[rows[low]][None] * DT)[0]
                         ea[rows, side[:, None].expand(G, ng)] = fa
                     buf["live"][t] = pack((~env.sim.beaten).float())   # a beaten robot has nothing to learn
                     r, end, info = env.step(ea)
@@ -252,10 +257,10 @@ def main():
                     fw = info["won"][rows]
                     s_ = side[:, None].expand(G, ng)
                     good, bad = fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1), fd & fw.gather(-1, s_[..., None]).squeeze(-1)
-                    stat[6] += good[ns:].sum()
-                    stat[7] += bad[ns:].sum()
-                    stat[25] += good[:ns].sum()             # against the croucher
-                    stat[26] += bad[:ns].sum()
+                    for k, x in ((6, good), (7, bad)):
+                        squat = x[low].sum() if low is not None else 0      # against the croucher, counted apart
+                        stat[k] += x.sum() - squat
+                        stat[k + 19] += squat
                     stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
                     stat[15] += info["stood"][:start].sum()
                     stat[16] += info["fell"][:start].sum()

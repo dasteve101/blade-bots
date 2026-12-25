@@ -162,7 +162,7 @@ flat = down.quantile(0.9).item()
 check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 8 and (E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT < E.LOSS,
       f"standing 0 parts touch, lying limp {down.median():.0f}, nine in ten at most {flat:.0f}: {(E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT:.1f} over a whole fight against {E.LOSS:.0f}")
 e = E.FightEnv(64, dev, compile=False)
-e.sim.practice = e.sim.odd_start = e.sim.one_leg = e.sim.tilted = 0.0
+e.sim.practice = e.sim.odd_start = e.sim.tilted = 0.0
 e.reset(all_)
 up, flat_x, flat_q = (e.sim.x.clone(), e.sim.q.clone()), limp[0], limp[1]
 paid, block, E.BLOCK = [], E.BLOCK, 0.0                             # thrown about like this, some blades meet
@@ -477,16 +477,7 @@ quarters = torch.histc(turn[:, 1], 4, 0, math.pi) / 512
 check("turned starts face every way equally often, steady robots face the other", quarters.min() > 0.19 and quarters.max() < 0.31 and turn[:, 0].median() < 0.6 and turn[:, 0].max() < 2.5,
       "shares by quarter turn away " + ", ".join(f"{v:.0%}" for v in quarters) + f"; steady median {turn[:, 0].median():.2f} rad")
 t.turned, t.tilted = 0.0, 1.0
-check("steady robots start straight and whole", lean[:, 0].max() < 0.01 and t.cut[:, 0].max() == 0 and t.cut[:, 1].max() == 1, f"lean {lean[:, 0].max():.3f} rad")
-
-# and in one-legged fights both have lost one leg, left or right, at the hip or the knee
-t.one_leg, t.steady[:] = 1.0, False
-t.reset(torch.ones(512, dtype=torch.bool, device=dev))
-gone = t.gone()
-hip, knee = gone[..., [6, 8]], gone[..., [7, 9]]
-check("one-legged fights: both miss one leg, from the hip or the knee, and nothing else", (knee.sum(-1) == 1).all() and (hip <= knee).all()
-      and (gone.sum(-1) == 1 + hip.sum(-1)).all() and 0.4 < hip.sum(-1).mean() < 0.6 and 0.4 < knee[..., 0].mean() < 0.6,
-      f"at the hip in {hip.sum(-1).mean():.0%}, left in {knee[..., 0].mean():.0%}")
+check("steady robots start straight, and all start whole", lean[:, 0].max() < 0.01 and t.cut.max() == 0, f"lean {lean[:, 0].max():.3f} rad")
 
 # 18. the scripted croucher stays low, on its feet and in place, and its blades keep moving fast enough to cut
 e = FightEnv(48, dev, compile=False, noise=0.9)

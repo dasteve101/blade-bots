@@ -81,7 +81,6 @@ ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or 
 TILTED = 0.4        # chance that a robot standing up starts tilted, any way, by up to TILT_MOST
 TURNED = 1.0        # chance that a fight starts with each robot facing any way at all, not roughly at the other
 TILT_MOST = math.radians(45)     # the fighters save nearly all of the first 12 degrees and hardly any past 23
-ONE_LEG = 0.08      # share of training fights where both start with one leg, the other gone at the hip or the knee
 PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
@@ -411,7 +410,7 @@ class Sim:
         # get-up practice: which robots started part way through a move, and how far down
         # the list of moments, from nearly up to flat on the floor, starts are drawn
         self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), 0.05
-        self.odd_start, self.practice, self.tilted, self.one_leg = ODD_START, PRACTICE, 0.0, 0.0
+        self.odd_start, self.practice, self.tilted = ODD_START, PRACTICE, 0.0
         self.turned = 0.0
         self.tilt_x, self.tilt_q = self._tilted_stands(4096)
         self.steady = torch.zeros(n, 2, dtype=torch.bool, device=device)      # these always start whole and standing straight
@@ -536,15 +535,7 @@ class Sim:
         self.side = torch.where(m, 0.0, self.side)
         self.beaten = self.beaten & ~m
         self.sealed = self.sealed & ~mask
-        # In training some robots start already maimed, to learn to cope with it.
-        # chances for: head, trunk, then upper arm, forearm, upper arm, forearm, thigh, shin, thigh, shin
-        odds = self.tough.new_tensor([0, 0, .04, .06, .04, .06, .01, .02, .01, .02])
-        maim = (torch.rand(n, 2, 10, device=d) < odds).float() * (noise >= 1) * ~self.steady[..., None]
-        maim = maim * (maim[..., [3, 5]].sum(-1, keepdim=True) + maim[..., [2, 4]].sum(-1, keepdim=True) < 2)
-        hop = (torch.rand(n, device=d) < self.one_leg) & (noise >= 1) & ~practice & ~self.steady.any(-1)
-        leg = torch.nn.functional.one_hot(torch.randint(6, 10, (n, 2), device=d), 10).float()      # a thigh, and so all below it, or a shin
-        maim = torch.where(hop[:, None, None], leg, maim)
-        self.cut = torch.where(mask.view(n, 1, 1), maim, self.cut)
+        self.cut = torch.where(mask.view(n, 1, 1), 0.0, self.cut)
         self.down, self.still = torch.where(m, 0.0, self.down), torch.where(m, 0.0, self.still)
         self.going = torch.where(mask.view(n, 1, 1), 0.0, self.going)
 

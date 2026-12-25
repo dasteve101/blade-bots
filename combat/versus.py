@@ -28,7 +28,7 @@ def play(files, seed):
     m, n = len(MATCHES), len(MATCHES) * FIGHTS
     env = FightEnv(n, "cpu", compile=False)
     sim = env.sim
-    sim.small = sim.odd_start = sim.practice = sim.one_leg = 0.0
+    sim.small = sim.odd_start = sim.practice = 0.0
     sim.turned, sim.tilted = 1.0, TILTED
     for k, (a, _, b, _) in enumerate(MATCHES):
         for c, f in enumerate((a, b)):
