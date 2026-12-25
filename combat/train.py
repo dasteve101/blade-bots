@@ -98,12 +98,14 @@ def main():
     latest = out / "latest.pt"
 
     P = 2 if a.rivals else 1
-    it0, steps, lr, opt_state, reach, lesson = 0, 0, a.lr, None, 0.05, 1
+    it0, steps, lr, opt_state, reach, lesson = 0, 0, a.lr, None, [0.05, 0.05], 1
     brains = Brains(P, a.spread).to(dev)
     if latest.exists() and not a.fresh:
         ck = torch.load(latest, map_location=dev, weights_only=True)
         it0, steps, lr = ck["meta"]["iter"], ck["meta"]["steps"], ck["meta"]["lr"]
-        reach = ck["meta"].get("reach", 0.05)
+        reach = ck["meta"].get("reach", reach)
+        if not isinstance(reach, list):                 # one for both colours, up to about generation 32,600, when red had been left behind
+            reach = [min(reach, 0.5), reach]
         lesson = ck["meta"].get("lesson", 1)
         sd = grow(ck["brains"])
         P0 = sd["log_std"].shape[0]
@@ -138,7 +140,7 @@ def main():
         env.sim.small = SMALL_SHARE if n == 3 else 0.0
         env.sim.tilted, env.sim.turned = (TILTED, TURNED) if n == 3 else (0.0, 0.0)
     set_lesson(lesson)
-    env.sim.reach = reach
+    env.sim.reach = torch.tensor(reach, device=dev)
     falls, cuts = 1.0, 0.0                              # running share of fights lost by falling, parts cut per fight
     env.t = torch.randint(0, env.max_steps // 2, (N,), device=dev).float()
 
@@ -148,7 +150,7 @@ def main():
     if it0 == 0:                                        # keep the untouched random brain as generation 0
         o = env.obs().transpose(0, 1)
         brains.update_norm(o if P == 2 else o.flatten(0, 1).unsqueeze(0))
-        save(out / "ckpt_000000.pt", brains, None, dict(iter=0, steps=0, lr=lr, lesson=1, reach=env.sim.reach, rivals=P == 2))
+        save(out / "ckpt_000000.pt", brains, None, dict(iter=0, steps=0, lr=lr, lesson=1, reach=reach, rivals=P == 2))
     pool = tidy(out)
     frozen = None
     start = N - G * ng
@@ -205,7 +207,7 @@ def main():
         n_ = torch.arange(N, device=dev)
         nudges = Nudges(pack(torch.stack((n_ // 2 % 2 == 0, n_ // 4 % 2 == 0), 1)[..., None]), a.smooth, TICK, CHUNK)
 
-    trend = 0.30                                        # running share of get-up practice that succeeds
+    trend = [0.6, 0.6]                                  # running share of get-up practice that succeeds, red and blue
     log = open(out / "metrics.jsonl", "a")
     t_start = time.time()
     it = it0
@@ -219,7 +221,7 @@ def main():
                     learn[rows[g], g % 2] = 0
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
-            stat = torch.zeros(30, device=dev)
+            stat, risen = torch.zeros(30, device=dev), torch.zeros(4, 2, device=dev)
             with torch.no_grad():
                 for t in range(T):
                     o = env.obs()
@@ -264,8 +266,8 @@ def main():
                     stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
                     stat[15] += info["stood"][:start].sum()
                     stat[16] += info["fell"][:start].sum()
-                    for k, key in ((17, "rose"), (18, "made"), (19, "counted"), (20, "tried")):
-                        stat[k] += info[key][:start].sum()
+                    for k, key in enumerate(("rose", "counted", "made", "tried")):
+                        risen[k] += info[key][:start].sum(0)
                     stat[21] += info["kicks"][:start].sum()
                     stat[24] += info["stabs"][:start].sum()
                     stat[29] += info["blocks"][:start].sum()
@@ -338,18 +340,19 @@ def main():
 
             steps += N * 2 * T
             c = stat.tolist()
+            rose, counted, made, tried = risen.tolist()
             e = max(c[0], 1)
             dt = time.time() - t0
             rec = dict(iter=it, steps=steps, fights=int(c[0]), seconds=c[1] / e / 30, red=c[2] / e, blue=c[3] / e,
                        cuts=c[4] / e, kicks=c[21] / e, stabs=c[24] / e, blocks=c[29] / e, watts=c[27] / max(c[28], DT), rush=c[23] / max(c[22], 1), **{REASONS[k]: c[8 + k] / e for k in range(1, 7)},
                        vs_past=c[6] / max(c[6] + c[7], 1), vs_low=c[25] / max(c[25] + c[26], 1), reward=buf["rew"].mean().item(), vloss=torch.stack(vls).mean().item(),
-                       rises=c[17] / max(c[17] + c[19], 1), finish=c[18] / max(c[20], 1), reach=env.sim.reach, stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
+                       rises=[x / max(x + y, 1) for x, y in zip(rose, counted)], finish=[x / max(y, 1) for x, y in zip(made, tried)], reach=list(reach), stands=c[15] / max(c[15] + c[16], 1), speed=c[8], kl=kl, lr=lr, std=brains.std().mean().item(), sps=N * 2 * T / dt, rollout_s=t1 - t0, wall=time.time() - t_start)
             log.write(json.dumps(rec) + "\n")
             log.flush()
             if it % 10 == 0 or it <= it0 + 3:
                 print(f"it {it:5d} {steps/1e6:7.1f}M  len {rec['seconds']:5.1f}s cut {rec['cuts']:4.2f} stab {rec['stabs']:.2f} block {rec['blocks']:.2f} kick {rec['kicks']:.2f} watts {rec['watts']:.0f} rush {rec['rush']:.2f}  "
                       f"head {rec['beheaded']:.2f} half {rec['halved']:.2f} arms {rec['disarmed']:.2f} ring {rec['ringout']:.2f} down {rec['knockdown']:.2f} time {rec['timeout']:.2f}  "
-                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} rises {rec['rises']:.2f} finish {rec['finish']:.2f} reach {rec['reach']:.2f} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
+                      f"R/B {rec['red']:.2f}/{rec['blue']:.2f} past {rec['vs_past']:.2f}  walk {rec['speed']:.2f} {' '.join(f"{k} {rec[k][0]:.2f}/{rec[k][1]:.2f}" for k in ('rises', 'finish', 'reach'))} stands {rec['stands']:.2f}  std {rec['std']:.2f} kl {kl:.3f} lr {lr:.1e}  "
                       f"{rec['sps']/1e3:.0f}k/s", flush=True)
             if lesson < 3 and c[0] > 50:
                 falls += 0.1 * (rec["knockdown"] - falls)
@@ -358,10 +361,13 @@ def main():
                     lesson += 1
                     set_lesson(lesson)
                     print(f"generation {it}: lesson {lesson}, " + ("fighting" if lesson == 2 else "getting up"), flush=True)
-            elif lesson == 3 and c[20] >= 30:              # start practice lower as they manage to finish
-                trend += 0.2 * (rec["finish"] - trend)
-                env.sim.reach = min(1.0, max(0.05, env.sim.reach + 0.015 * ((trend > 0.4) - (trend < 0.2))))
-            meta = dict(iter=it, steps=steps, lr=lr, lesson=lesson, reach=env.sim.reach, rivals=P == 2, seconds=rec["seconds"])
+            elif lesson == 3:                              # each colour's practice starts lower once it mostly manages
+                for i in (0, 1):
+                    if tried[i] >= 15:
+                        trend[i] += 0.2 * (rec["finish"][i] - trend[i])
+                        reach[i] = min(1.0, max(0.05, reach[i] + 0.015 * ((trend[i] > 0.7) - (trend[i] < 0.5))))
+                env.sim.reach = torch.tensor(reach, device=dev)
+            meta = dict(iter=it, steps=steps, lr=lr, lesson=lesson, reach=list(reach), rivals=P == 2, seconds=rec["seconds"])
             if it % a.save_every == 0:
                 f = out / f"ckpt_{it:06d}.pt"
                 save(f, brains, None, meta)
@@ -372,7 +378,7 @@ def main():
     except KeyboardInterrupt:
         print("stopping")
     if it > it0:
-        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, lesson=lesson, reach=env.sim.reach, rivals=P == 2))
+        save(latest, brains, opt, dict(iter=it, steps=steps, lr=lr, lesson=lesson, reach=list(reach), rivals=P == 2))
         print(f"saved {latest}")
 
 

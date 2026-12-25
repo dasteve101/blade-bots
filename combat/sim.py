@@ -408,8 +408,8 @@ class Sim:
         self.bend, self.bendv = z(2, 2, 2), z(2, 2, 2)      # robot, left or right, roll and pitch: how each foot is turned, and how fast
         self.locked = torch.zeros(n, 2, dtype=torch.bool, device=device)      # ankles held rigid, for fighters that never had any
         # get-up practice: which robots started part way through a move, and how far down
-        # the list of moments, from nearly up to flat on the floor, starts are drawn
-        self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), 0.05
+        # the list of moments, from nearly up to flat on the floor, starts are drawn (red, blue)
+        self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), torch.full((2,), 0.05, device=device)
         self.odd_start, self.practice, self.tilted = ODD_START, PRACTICE, 0.0
         self.turned = 0.0
         self.tilt_x, self.tilt_q = self._tilted_stands(4096)
@@ -510,8 +510,9 @@ class Sim:
         moves = torch.zeros_like(odd)
         if len(self.odd_x) > self.n_odd:
             moves = odd & (torch.rand(n, 2, device=d) < 0.7)
-            pick = torch.where(moves, self.n_odd + (torch.rand(n, 2, device=d) * self.reach
-                                                          * (len(self.odd_x) - self.n_odd - 1)).long(), pick)
+            deep = torch.rand(n, 2, device=d)
+            deep = torch.where(self.reach < 1, deep.sqrt(), deep) * self.reach      # until it can do them all, more of the hardest it is given
+            pick = torch.where(moves, self.n_odd + (deep * (len(self.odd_x) - self.n_odd - 1)).long(), pick)
         self.mid_move = torch.where(mask.view(n, 1), moves, self.mid_move)
         o_ = odd[..., None, None]
         lean = ((torch.rand(n, 2, device=d) < self.tilted) & (noise >= 1) & ~self.steady)[..., None, None]
