@@ -67,10 +67,12 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 | `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
 | `combat/critic.py` | Checks how well the critics foresee fights, red's and blue's apart, now and then during training |
 | `combat/versus.py` | Plays two generations against each other, with red and blue apart: `python -m combat.versus NEW.pt OLD.pt` |
+| `combat/winrates.py` | Plays every kept fighter against every other, 1,000 fights each, for the win rate chart |
 | `combat/export.py`, `combat/serve.py` | Checkpoints to browser files |
 | `web/sim.js` | The same physics and rules for one fight, in JavaScript |
 | `web/brain.js` | Runs both brains in a WebGPU compute shader (CPU if unavailable) |
 | `web/world.js`, `web/hud.js`, `web/main.js` | Rendering, HUD, camera, playback |
+| `web/rates.js` | The win rate chart: one fighter against the red and blue of every generation |
 | `web/looks.js` | Costumes to pick in the menu: Santa for red, a green grump for blue. Looks only |
 
 Each robot has 10 rigid bodies and 23 driven joint axes. Blades are part of the

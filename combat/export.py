@@ -2,6 +2,7 @@
 
   data/model.json                      robot, joints, contacts, rules
   data/state.json                      runs, checkpoints, training history
+  data/winrates.json                   how often each fighter beats each other one
   data/brains/<run>/<ckpt>.<side>.bin  float32 weights of one fighter
 
 `./run.sh watch` answers these paths live; `./run.sh export` writes them, plus
@@ -104,6 +105,9 @@ def main():
     # published fights start upright and roughly face to face; any angle and leaning are for training and watching at home
     (dist / "data" / "model.json").write_text(json.dumps(json.loads(model_json()) | dict(turned=0.0, tilted=0.0)))
     (dist / "data" / "state.json").write_text(json.dumps(st))
+    rates = RUNS / a.run / "winrates.json"                   # how often each beats each other one; see winrates.py
+    if rates.exists() and set(json.loads(rates.read_text())["gens"]) <= {int(x.split("_")[1]) for x in c}:
+        shutil.copy(rates, dist / "data")
     for name in c:
         for i, side in enumerate(("red", "blue")):
             (out / f"{name}.{side}.bin").write_bytes(brain_bytes(RUNS / a.run / f"{name}.pt", i))

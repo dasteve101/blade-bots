@@ -4,6 +4,7 @@ import argparse
 
 from aiohttp import web
 
+from . import winrates
 from .export import ROOT, RUNS, brain_bytes, model_json, state
 
 
@@ -36,12 +37,18 @@ def main():
     async def st(_):
         return web.json_response(state(a.run))
 
+    async def rates(_):                                       # as far as they have got, where the public site waits for all
+        done = winrates.read()
+        gens = [g for g in winrates.generations() if any(g in (a[0], b[0]) for a, b in done)]
+        return web.json_response(winrates.table(done, winrates.fighters(gens)))
+
     async def index(_):
         return web.FileResponse(ROOT / "web" / "index.html")
 
     app.router.add_get("/", index)
     app.router.add_get("/data/model.json", model)
     app.router.add_get("/data/state.json", st)
+    app.router.add_get("/data/winrates.json", rates)
     app.router.add_get(r"/data/brains/{run:[\w-]+}/{name:[\w-]+}.{side:red|blue}.bin", brain)
     app.router.add_static("/", ROOT / "web")
     print(f"open http://{a.host}:{a.port}", flush=True)
