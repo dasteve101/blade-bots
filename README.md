@@ -43,13 +43,13 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   counts from 2 m/s, cuts deepest in the head and trunk, and shoves the victim back. Blows cut up to three times as deep
   with the body moving into them as with a flick of the arm; thighs and the trunk are tougher than forearms. A lost arm
   takes its blade with it.
-- The fight runs on for about three seconds after a win, and the winner is trained
+- The fight runs on for a second and a half after a win, and the winner is trained
   to stay on its feet.
 - You lose when you are beheaded, cut in half, left with no arms, off the edge,
   or lying still for 4 seconds with more than your feet on the floor. Any real movement starts that count again, so a robot
   that wriggles has to be finished off. Crouching is fine. A foot on its edge grips worse than a flat one.
   Blades meet the floor as well, and driving one into it pushes the robot back. A fight lasts a minute at most, and in training a win
-  pays the same however long it took. Cuts earn nothing in themselves; landing a stab or a kick earns a little,
+  pays the same however long it took, and a little more the less the winner was hurt. Cuts earn nothing in themselves; landing a stab or a kick earns a little,
   and the energy their motors use costs a little.
   About a third of training fights are on
   smaller discs, and going over the edge costs most, so that they learn to push.

@@ -288,7 +288,7 @@ check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.4 and
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
 
 # 11. small training discs: starts fit on them, the edge is seen, and standing past it means falling
-from combat.env import FightEnv, LOSS, RING, WIN
+from combat.env import FightEnv, LOSS, RING, UNHURT, WIN
 from combat.scripted import Croucher
 e = FightEnv(512, dev, compile=False)
 t = e.sim
@@ -313,12 +313,13 @@ low = t.x[:, 0, 2]
 check("past the edge of a small disc is thin air", low[:256].max() < 0 and low[256:].min() > 0.5, f"hips {low[:256].max():.2f} m against {low[256:].min():.2f} m on the full disc")
 
 # 12. what winning pays, and that only feet belong on the floor
-def prize(how, at=15.0):
+def prize(how, at=15.0, hurt=0.0):
     torch.manual_seed(5)
     e = FightEnv(64, dev, compile=False)
     e.sim.practice = e.sim.odd_start = 0.0
     e.reset(torch.ones(64, dtype=torch.bool, device=dev))
     e.sim.cut[:] = 0
+    e.sim.cut[:, 0, 3:5] = hurt / 2                         # red's injuries, on two parts
     e.t[:] = at * 30 - 1
     if how == "edge":
         e.sim.x[:, NB:, 2] -= 3
@@ -332,9 +333,12 @@ def prize(how, at=15.0):
 edge, cut, none, late = prize("edge"), prize("cut"), prize("none"), prize("late")
 check("standing about pays next to nothing, and a minute is the limit", none[0].abs().max() < 1e-3 and none[2] == 0 and late[2] == 6 and (late[0] + 5).abs().max() < 1e-3,
       f"idle {none[0].tolist()}, at one minute {late[0].tolist()}")
-check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and (edge[0] - none[0] - torch.tensor([RING, -RING], device=dev)).abs().max() < 0.5
-      and (cut[0] - none[0] - torch.tensor([WIN, -LOSS], device=dev)).abs().max() < 0.5,
+check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and (edge[0] - none[0] - torch.tensor([RING + UNHURT, -RING], device=dev)).abs().max() < 0.5
+      and (cut[0] - none[0] - torch.tensor([WIN + UNHURT, -LOSS], device=dev)).abs().max() < 0.5,
       f"winner and loser: edge {[round(k, 2) for k in (edge[0] - none[0]).tolist()]}, cutting {[round(k, 2) for k in (cut[0] - none[0]).tolist()]}")
+less = [(prize("cut", hurt=h)[0] - prize("none", hurt=h)[0] - cut[0] + none[0]).tolist() for h in (0.5, 1.0, 1.6)]
+check("a winner gets more the less it is hurt, and the loser pays the same", max(abs(w + UNHURT * k) + abs(l) for (w, l), k in zip(less, (0.5, 1, 1))) < 0.05,
+      f"with injuries of 0.5, 1 and 1.6 parts the winner gets {[round(w, 2) for w, _ in less]}")
 f = Sim(64, dev, compile=False)
 f.practice = f.odd_start = 0.0
 f.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)

@@ -18,6 +18,9 @@ def to_frame(yaw_c, yaw_s, v):
 AFTER_STEPS = 45     # the winner must keep its feet this long (1.5 s) after the fight
 
 WIN = 10.0                                                  # for winning by cutting
+# A winner without a scratch gets this much more. It shrinks with every injury, to nothing once they add up to a whole part
+# cut off: at generation 33,500 only one winner in ten was untouched, too few to learn from if it were all or nothing.
+UNHURT = 2.0
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
 TIMEOUT = 5.0                                               # what running out of time costs both. A win pays the same however long it takes
@@ -256,6 +259,7 @@ class FightEnv:
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
+                  + won.float() * UNHURT * (1 - s.cut.sum(-1)).clamp_min(0)
                   - TIMEOUT * timeout.float()[:, None])
         if self.style:
             reward = reward + self.taste(X, V, W, dirn, kick, stabs)
