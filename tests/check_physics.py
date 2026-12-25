@@ -158,14 +158,33 @@ e = E.FightEnv(64, dev, compile=False)
 e.sim.practice = e.sim.odd_start = e.sim.one_leg = e.sim.tilted = 0.0
 e.reset(all_)
 up, flat_x, flat_q = (e.sim.x.clone(), e.sim.q.clone()), limp[0], limp[1]
-paid = []
+paid, block, E.BLOCK = [], E.BLOCK, 0.0                             # thrown about like this, some blades meet
 for x, q in (up, (flat_x, flat_q), up, (flat_x, flat_q), up):        # stand, lie, stand, lie, stand
     e.sim.x, e.sim.q, e.sim.v, e.sim.w = x.clone(), q.clone(), 0 * e.sim.v, 0 * e.sim.w
     e.t[:] = 0
     paid.append(e.step(torch.zeros(64, 2, ACT * 2, device=dev))[0])
-paid = torch.stack(paid)
+paid, E.BLOCK = torch.stack(paid), block
 check("falling costs up to 3, rising pays it back, and doing it over and over earns nothing", -3.1 < paid[1].min() and paid[1].median() < -2 and (paid[1] + paid[2]).abs().max() < 0.1 and paid.sum(0).max() < 0.05,
       f"lying down {paid[1].median():.2f}, standing up {paid[2].median():+.2f}, twice over {paid.sum(0).mean():+.3f}")
+e.reset(all_)
+hand, tip = e.sim.blades()
+def met(coming=True, cuts=False, speed=5.0):                       # red's left blade comes in and meets a blade, or cuts
+    dmg = torch.zeros(64, 2, 2, device=dev)
+    dmg[:, 0, 0] = 0.1 * cuts
+    way = torch.zeros(64, 2, 2, dtype=torch.bool, device=dev)
+    way[:, 0, 0] = coming
+    p = e.blocked(dict(clash=torch.full((64,), 0.0 if cuts else speed, device=dev), clash_pos=(hand + 0.7 * (tip - hand))[:, 0, 0], dmg=dmg), way)[0]
+    assert (p.sum(-1) == 0).all() and (p == p[:1]).all()
+    return p[0, 1].item()                                          # what blue, defending, gets
+def wait(k):
+    return sum(met(speed=0.0) for _ in range(k))
+good = met(), met(), wait(25)                                      # paid once, not again while it is held off
+late = met(cuts=True)                                              # too late to spoil it
+bad = met() + wait(5) + met(cuts=True) + wait(25)
+slow = met(coming=False) + wait(25)
+most = sum(met() + wait(25) for _ in range(9))
+check("a block pays once, from the attacker, not if the blade cuts after all, and at most 1 a fight", good == (0.25, 0, 0) and late == bad == slow == 0 and most == 0.75,
+      f"block {good}, a cut later {late}, a cut soon after {bad}, a blade not coming in {slow}, then nine more {most}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all

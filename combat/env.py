@@ -1,7 +1,7 @@
 """Fight rules, observations and rewards on top of the physics."""
 import math
 import torch
-from .sim import (Sim, ACT, HINGES, SHINS, ARENA_R, CHUNK, DOWN_SECONDS, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
+from .sim import (Sim, ACT, HINGES, SHINS, ARENA_R, CHUNK, DOWN_SECONDS, HIT_SPEED, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
 
 ACT_DIM = ACT * CHUNK
 OBS_DIM = 309
@@ -32,6 +32,10 @@ FLOOR = (.0005, .0002)
 # only the feet touch, however low the crouch. What is paid is only ever the change, so nothing is earned by falling and
 # rising over and over, or by thrashing about, and a robot that loses on the floor never gets it back.
 LOW = 3.0
+# Stopping a blade with a blade pays the defender BLOCK, and costs the attacker the same, so that two robots gain nothing
+# by tapping blades together. It must have been coming at the body fast enough to cut, and if that blade cuts within
+# HELD ticks after all, the block is paid back. BLOCKS a fight at most, so that winning always matters far more.
+BLOCK, BLOCKS, HELD = 0.25, 4, 20
 # What the motors spend, per joule, so that they choose their moves rather than thrash. At generation 16,850 a robot ran at
 # about 3.5 kW, which makes 0.5 for a fight of 15 s. Standing still must never pay better than winning.
 EFFORT = 1e-5
@@ -55,6 +59,8 @@ class FightEnv:
         self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
         self.met = self.gap() < STRIKE + 0.5                # already within striking distance, or started there
         self.stood = self.footing(self.sim.touching())      # as it was a decision ago
+        self.held = torch.zeros(n, 2, 2, device=device)     # ticks left in which each blade, once blocked, must not cut
+        self.blocks = torch.zeros(n, 2, device=device)      # paid to each so far
 
     def gap(self):
         X = self.sim.robots()[0][:, :, 0, :2]
@@ -68,6 +74,31 @@ class FightEnv:
         """(n,2): LOW with only the feet on the floor, down to 0 lying flat on it."""
         hips = ((self.sim.robots()[0][:, :, 0, 2] - 0.15) / 0.8).clamp(0, 1)
         return LOW * torch.where(touching == 0, 1.0, (self.height() + hips) / 2)
+
+    def coming(self):
+        """(n, attacker, blade): is its tip near the other's trunk, and closing in fast enough to cut?"""
+        X, _, V, W = self.sim.robots()
+        _, tip = self.sim.blades()
+        fore, trunk = [3, 5], [0, 1]
+        way = X.flip(1)[:, :, trunk].mean(2)[:, :, None] - tip
+        gap = way.square().sum(-1).clamp_min(1e-6).sqrt()
+        speed = V[:, :, fore] + cross(W[:, :, fore], tip - X[:, :, fore]) - V.flip(1)[:, :, trunk].mean(2)[:, :, None]
+        return ((speed * way).sum(-1) / gap > HIT_SPEED) & (gap < 1.3)
+
+    def blocked(self, ev, coming):
+        """Pay (n,2) for one tick's blocks, and how many each robot made less those that failed after all."""
+        hand, tip = self.sim.blades()
+        line, at = tip - hand, ev["clash_pos"][:, None, None]
+        near = at - hand - (((at - hand) * line).sum(-1) / line.square().sum(-1)).clamp(0, 1)[..., None] * line
+        near = near.square().sum(-1)                        # the blade that met the other's is the one at the spot
+        met = (near == near.amin(-1, keepdim=True)) & (ev["clash"] > 1.5)[:, None, None]
+        cut = ev["dmg"] > 0
+        failed = cut & (self.held > 0)
+        new = coming & met & ~cut & (self.held == 0) & (self.blocks.flip(1) < BLOCKS)[..., None]
+        self.held = torch.where(new, float(HELD), torch.where(cut, 0.0, (self.held - 1).clamp_min(0)))
+        made = (new.float() - failed.float()).sum(-1).flip(1)
+        self.blocks = self.blocks + made
+        return BLOCK * (made - made.flip(1)), made
 
     def obs(self):
         s = self.sim
@@ -163,10 +194,13 @@ class FightEnv:
         s = self.sim
         after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
-        kick, kicks, stabs, joules = 0, 0, 0, 0
+        kick, kicks, stabs, joules, block, blocks = 0, 0, 0, 0, 0, 0
         events = []
         for k in range(CHUNK):
+            coming = self.coming()
             ev = s.tick(s.action_to_target(a[:, :, k]))
+            pay, made = self.blocked(ev, coming)
+            block, blocks = block + pay, blocks + made
             kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
             kicks = kicks + (ev["kick"] > 0)
             stabs = stabs + ev["stab"].sum(-1)
@@ -220,6 +254,7 @@ class FightEnv:
                   # cuts pay nothing in themselves, only the win they lead to
                   + 0.08 * kick                               # a small nudge to use the legs: 0.4 at most
                   + 0.6 * stabs                               # and to try the point of the blade
+                  + block
                   - EFFORT * joules
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
@@ -238,7 +273,7 @@ class FightEnv:
                     tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & ~s.beaten,
                     rose=rose,
                     counted=lost & (reason == 5)[:, None], length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
-                    kicks=kicks, stabs=stabs, joules=joules * ~after[:, None], fresh=fresh, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
+                    kicks=kicks, stabs=stabs, blocks=blocks * fresh[:, None], joules=joules * ~after[:, None], fresh=fresh, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
         return reward, end, info
 
     def taste(self, X, V, W, dirn, kick, stabs):
@@ -269,6 +304,8 @@ class FightEnv:
         self.met = torch.where(mask, self.gap() < STRIKE + 0.5, self.met)
         self.after = torch.where(mask, 0.0, self.after)
         self.worst = torch.where(mask[:, None], 0.0, self.worst)
+        self.held = torch.where(mask[:, None, None], 0.0, self.held)
+        self.blocks = torch.where(mask[:, None], 0.0, self.blocks)
         m = mask[:, None]
         self.stood = torch.where(m, self.footing(self.sim.touching()), self.stood)
         # parts already missing at the start do not count as cut off in this fight
