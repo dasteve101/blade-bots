@@ -181,7 +181,7 @@ def met(coming=True, cuts=False, speed=5.0):                       # red's left 
     way = torch.zeros(64, 2, 2, dtype=torch.bool, device=dev)
     way[:, 0, 0] = coming
     p = e.blocked(dict(clash=torch.full((64,), 0.0 if cuts else speed, device=dev), clash_pos=(hand + 0.7 * (tip - hand))[:, 0, 0], dmg=dmg), way)[0]
-    assert (p.sum(-1) == 0).all() and (p == p[:1]).all()
+    assert (p[:, 0] == 0).all() and (p == p[:1]).all()              # and red, attacking, neither gains nor loses
     return p[0, 1].item()                                          # what blue, defending, gets
 def wait(k):
     return sum(met(speed=0.0) for _ in range(k))
@@ -190,7 +190,7 @@ late = met(cuts=True)                                              # too late to
 bad = met() + wait(5) + met(cuts=True) + wait(25)
 slow = met(coming=False) + wait(25)
 most = sum(met() + wait(25) for _ in range(9))
-check("a block pays once, from the attacker, not if the blade cuts after all, and at most 1 a fight", good == (0.25, 0, 0) and late == bad == slow == 0 and most == 0.75,
+check("a block pays once, costs the attacker nothing, not if the blade cuts after all, and at most 4 times a fight", max(abs(a - b) for a, b in zip((*good, late, bad, slow, most), (E.BLOCK, 0, 0, 0, 0, 0, 3 * E.BLOCK))) < 1e-5,
       f"block {good}, a cut later {late}, a cut soon after {bad}, a blade not coming in {slow}, then nine more {most}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
@@ -428,11 +428,10 @@ off = (0.2 * (seen[1] - seen[0]) / (2 * eps) - o0[..., 277:289]).abs() * (o0[...
 check("each robot sees how fast and which way all four blade tips move", off.max() < 0.01 and o0[..., 277:289].abs().max() > 0.5,
       f"tips at up to {5 * o0[..., 277:289].abs().max():.0f} m/s, largest error {5 * off.max():.3f} m/s")
 
-# 15. a slow win pays less, a quick one nothing extra, and the loser's side of it never depends on the time
+# 15. neither side's pay depends on how long the fight took
 pay = {at: prize("cut", at)[0] - prize("none", at)[0] for at in (1.0, 5.0, 15.0, 30.0, 59.0)}
 extra = [pay[at][0].item() - pay[15.0][0].item() for at in pay]
-want = [min(0, 5 * (math.exp(-at / 20) - math.exp(-.75)) / (math.exp(-.75) - math.exp(-3))) for at in pay]
-check("a win pays the same until 15 s and then less, a loss always costs the same", max(abs(a - b) for a, b in zip(extra, want)) < 1e-3
+check("a win pays the same however long it took, and a loss costs the same", max(map(abs, extra)) < 1e-3
       and max(abs(p[1] - pay[15.0][1]).item() for p in pay.values()) < 1e-3, f"extra {[round(v, 2) for v in extra]} at {list(pay)} s, loser {pay[1.0][1].item():.2f}")
 
 # 16. grip: planted feet stay put when pushed sideways, and never hold harder than the weight on them allows

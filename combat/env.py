@@ -20,7 +20,7 @@ AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the
 WIN = 10.0                                                  # for winning by cutting
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
-EVEN, SLOW, FADE = 15.0, 5.0, 20.0                          # s: a win pays in full until EVEN, then ever less, down to SLOW less at the time limit
+TIMEOUT = 5.0                                               # what running out of time costs both. A win pays the same however long it takes
 # How much a reward keeps of its worth for every decision (30 a second) it lies ahead. All of it: fights are short and
 # always end, so a win counts the same however far off it is.
 GAMMA = 1.0
@@ -32,10 +32,10 @@ FLOOR = (.0005, .0002)
 # only the feet touch, however low the crouch. What is paid is only ever the change, so nothing is earned by falling and
 # rising over and over, or by thrashing about, and a robot that loses on the floor never gets it back.
 LOW = 3.0
-# Stopping a blade with a blade pays the defender BLOCK, and costs the attacker the same, so that two robots gain nothing
-# by tapping blades together. It must have been coming at the body fast enough to cut, and if that blade cuts within
-# HELD ticks after all, the block is paid back. BLOCKS a fight at most, so that winning always matters far more.
-BLOCK, BLOCKS, HELD = 0.25, 4, 20
+# Stopping a blade with a blade pays the defender BLOCK, and costs the attacker nothing. It must have been coming at the
+# body fast enough to cut, and if that blade cuts within HELD ticks after all, the block is paid back. BLOCKS a fight at
+# most, so that winning always matters far more than tapping blades together.
+BLOCK, BLOCKS, HELD = 0.35, 4, 20
 # What the motors spend, per joule, so that they choose their moves rather than thrash. At generation 16,850 a robot ran at
 # about 3.5 kW, which makes 0.5 for a fight of 15 s. Standing still must never pay better than winning.
 EFFORT = 1e-5
@@ -98,7 +98,7 @@ class FightEnv:
         self.held = torch.where(new, float(HELD), torch.where(cut, 0.0, (self.held - 1).clamp_min(0)))
         made = (new.float() - failed.float()).sum(-1).flip(1)
         self.blocks = self.blocks + made
-        return BLOCK * (made - made.flip(1)), made
+        return BLOCK * made, made
 
     def obs(self):
         s = self.sim
@@ -159,14 +159,11 @@ class FightEnv:
         return torch.cat(parts, -1).clamp(-10, 10)
 
     def clock(self):
-        """(n,2,2) How long the fight has been going and what a win pays for that now, at a scale near 1. For the critic only."""
-        return torch.stack((self.t * DT / EVEN - 1, self.haste() / SLOW), -1)[:, None].expand(-1, 2, -1)
-
-    def haste(self):
-        """(n,) What being slow costs the winner: nothing until EVEN seconds, then growing to SLOW when time runs out."""
-        curve = lambda t: math.exp(-t / FADE)
-        end = self.max_steps * DT
-        return SLOW * ((-self.t * DT / FADE).exp() - curve(EVEN)).clamp(max=0) / (curve(EVEN) - curve(end))
+        """(n,2,2) Two views of how long the fight has been going, at a scale near 1: one steady, one that starts to fall
+        at 15 s, to -1 when time runs out. For the critic only: no reward depends on it."""
+        curve = lambda t: math.exp(-t / 20)
+        late = ((-self.t * DT / 20).exp() - curve(15)).clamp(max=0) / (curve(15) - curve(self.max_steps * DT))
+        return torch.stack((self.t * DT / 15 - 1, late), -1)[:, None].expand(-1, 2, -1)
 
     def judge(self):
         """Who has lost (n,2), why (index into REASONS), and whether time ran out."""
@@ -259,8 +256,7 @@ class FightEnv:
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
-                  + won.float() * self.haste()[:, None]     # only the winner's, or losing fast would pay
-                  - SLOW * timeout.float()[:, None])
+                  - TIMEOUT * timeout.float()[:, None])
         if self.style:
             reward = reward + self.taste(X, V, W, dirn, kick, stabs)
         # after the win: stand upright and calm
