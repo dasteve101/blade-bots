@@ -390,6 +390,7 @@ class Sim:
         self.stand_x, self.stand_q = self._stand_pose()
         self.odd_x, self.odd_q, self.odd_t = self._odd_poses(8192)
         self.odd_v = self.odd_w = torch.zeros(8192, NB, 3, device=device)
+        self.odd_bend = torch.zeros(8192, 2, 2, device=device)
         self.n_odd = 8192                                   # any poses after these come from get-up moves
         z = lambda *s: torch.zeros(n, *s, device=device)
         self.x, self.q, self.v, self.w = z(20, 3), z(20, 4), z(20, 3), z(20, 3)
@@ -441,8 +442,8 @@ class Sim:
         return x[0], q[0]
 
     def _odd_poses(self, m):
-        """A bank of awkward poses: any tilt, limbs anywhere, just touching the floor."""
-        d = self.device
+        """A bank of awkward poses: any tilt, limbs anywhere, just touching the floor, no blade through it."""
+        d, want, m = self.device, m, 2 * m                  # about a quarter have a blade under the floor and are left out
         a = (torch.rand(m, ACT, device=d) * 2 - 1) * torch.rand(m, 1, device=d)
         t = self.action_to_target(a)
         rot = torch.zeros(m, NJ * 3, device=d)
@@ -454,7 +455,10 @@ class Sim:
         k = self.ng - len(_LOOSE)
         low = (x[:, self.gbody[:k]] + qrot(q[:, self.gbody[:k]], self.gloc[:, :k].expand(m, -1, -1)))[..., 2] - self.grad[0, :k, 0]
         x[..., 2] += 0.02 - low.amin(1, keepdim=True)
-        return x, q, t
+        b = self.gbody[_TIPS]
+        tip = (x[:, b] + qrot(q[:, b], self.gloc[:, _TIPS].expand(m, -1, -1)))[..., 2].amin(1)
+        ok = (tip < 0).float().argsort(stable=True)[:want]
+        return x[ok], q[ok], t[ok]
 
     def _tilted_stands(self, m):
         """The guard stance leaning any way, on the edge of a foot: some can be saved with a quick step, some cannot."""
@@ -476,7 +480,8 @@ class Sim:
         bank = {k: v[order] for k, v in bank.items()}
         if bank["t"].shape[1] < ACT:                         # found before there were ankles
             bank["t"] = torch.cat((bank["t"], bank["t"].new_zeros(len(x), ACT - HINGES)), 1)
-        for name, k in (("odd_x", "x"), ("odd_q", "q"), ("odd_v", "v"), ("odd_w", "w"), ("odd_t", "t")):
+            bank["bend"] = bank["t"].new_zeros(len(x), 2, 2)
+        for name, k in (("odd_x", "x"), ("odd_q", "q"), ("odd_v", "v"), ("odd_w", "w"), ("odd_t", "t"), ("odd_bend", "bend")):
             setattr(self, name, torch.cat((getattr(self, name)[:self.n_odd], bank[k].to(self.device))))
 
     def reset(self, mask, noise=1.0):
@@ -524,7 +529,8 @@ class Sim:
         self.w = torch.where(m, (qrot(qy, self.odd_w[pick]) * o_).flatten(1, 2), self.w)
         self.target = torch.where(m, torch.where(odd[..., None], self.odd_t[pick], self.adef), self.target)
         self.cool = torch.where(m, 0.0, self.cool)
-        self.bend, self.bendv = (torch.where(m[..., None], 0.0, t) for t in (self.bend, self.bendv))
+        self.bend = torch.where(m[..., None], self.odd_bend[pick] * o_, self.bend)
+        self.bendv = torch.where(m[..., None], 0.0, self.bendv)
         m = mask.view(n, 1)
         self.kick_cool = torch.where(m, 0.0, self.kick_cool)
         self.side = torch.where(m, 0.0, self.side)

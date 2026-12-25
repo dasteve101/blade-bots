@@ -56,6 +56,7 @@ check("no self-propulsion in free fall", drift < 0.03, f"max horizontal COM drif
 s.reset(all_, noise=1.0)
 worst = 0.
 hits = 0.
+far, lowest = torch.zeros(64, 2, device=dev), torch.full((64, 2), 9., device=dev)
 for i in range(150):
     if i % 4 == 0:
         t = s.action_to_target(torch.randn(64, 2, ACT, device=dev))
@@ -63,12 +64,16 @@ for i in range(150):
     hits += ev["dmg"].sum().item()
     whole = s.joint_error()[s.cut[..., 1:] < 1]              # joints nobody has cut
     worst = max(worst, whole.quantile(0.999).item())
+    X = s.robots()[0]
+    far = torch.maximum(far, torch.cat((X, s.blades()[1]), 2)[..., :2].norm(dim=-1).amax(-1))      # how near the edge any part has been
+    lowest = torch.minimum(lowest, X[..., 2].amin(-1))
 fin = all(torch.isfinite(a).all().item() for a in (s.x, s.q, s.v, s.w))
 check("finite under random actions", fin)
 check("joints closed under random actions", worst < 0.05, f"p99.9 gap {worst:.4f} m")
-inside = s.x[..., :2].norm(dim=-1) < ARENA_R - 0.3
-zmin = s.x[..., 2][inside].min().item()
-check("nobody sinks through the floor", zmin > -0.05, f"lowest body centre {zmin:.3f} m")
+# Within RIM of the edge a limb pushed under the floor is let go, and now and then (2% of robots flailing there) one is.
+inside = far < ARENA_R - S.RIM
+check("nobody sinks through the floor away from its edge", lowest[inside].min() > -0.05 and inside.float().mean() > 0.5,
+      f"lowest body centre {lowest[inside].min():.3f} m, {inside.float().mean():.0%} of robots stayed clear of the edge")
 
 # 5. overlapping robots are pushed apart and blades score
 s.reset(all_, noise=0.0)
@@ -103,8 +108,10 @@ s.x, s.q = s.odd_x[:128].reshape(64, 2 * NB, 3).clone(), s.odd_q[:128].reshape(6
 s.v, s.w, s.cut, s.target = s.v * 0, s.w * 0, s.cut * 0, s.odd_t[:128].reshape(64, 2, ACT).clone()
 s.x[:, NB:, 0] += 4
 e0 = s.joint_error().max().item()
+under = s.blades()[1][..., 2].min().item()
 for i in range(90):
     s.tick(s.target)
+check("no awkward start has a blade under the floor", under > -0.02, f"lowest point {under:.3f} m")
 check("awkward starts are joined and settle", e0 < 0.001 and s.x[..., 2].min() > -0.05 and s.v.norm(dim=-1).median() < 0.3,
       f"gap {e0:.4f} m, lowest {s.x[..., 2].min():.3f} m, median speed {s.v.norm(dim=-1).median():.2f} m/s")
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # ./run.sh train [--run NAME] [--rivals] [--minutes M]   learn on the GPU
-# ./run.sh getup                                        evolve get-up moves to practise from (GPU)
+# ./run.sh getup                                        evolve poses to practise getting up from (processor)
 # ./run.sh watch [--run NAME] [--port P]                 serve the game
 # ./run.sh export [--run NAME]                           static copy in dist/, no Python needed
 # ./run.sh check [cpu]                                   physics and browser-port checks
@@ -11,10 +11,10 @@ export HSA_OVERRIDE_GFX_VERSION="${HSA_OVERRIDE_GFX_VERSION:-10.3.0}"
 export PYTHONPATH=. PYTHONUNBUFFERED=1
 cmd="${1:-watch}"; shift || true
 case "$cmd" in
-  getup) exec .venv/bin/python -m combat.getup ;;
   train) exec .venv/bin/python -m combat.train "$@" ;;
   # neither of these needs the GPU, so keep it free for training
-  watch|export) export HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES=-1
+  getup|watch|export) export HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES=-1
+    [ "$cmd" = getup ] && exec nice -n 10 .venv/bin/python -m combat.getup "$@"
     [ "$cmd" = watch ] && exec .venv/bin/python -m combat.serve "$@"
     exec .venv/bin/python -m combat.export "$@" ;;
   check) d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
