@@ -15,7 +15,7 @@ def to_frame(yaw_c, yaw_s, v):
     return torch.stack((yaw_c * x + yaw_s * y, -yaw_s * x + yaw_c * y, z), -1)
 
 
-AFTER_STEPS = 100    # the winner must keep its feet this long (3.3 s) after the fight
+AFTER_STEPS = 45     # the winner must keep its feet this long (1.5 s) after the fight
 
 WIN = 10.0                                                  # for winning by cutting
 LOSS = 4.0                                                  # cost of losing, except over the edge
