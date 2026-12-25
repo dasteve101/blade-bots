@@ -23,6 +23,13 @@ for r, side in enumerate(("red", "blue")):
     (out / f"{side}.bin").write_bytes(brain_bytes(ck, r))
 cases = []
 snap = lambda: {k: getattr(s, k).tolist() for k in ("x", "q", "v", "w", "cut", "cool", "down", "still", "going", "foot", "target", "beaten", "sealed", "side", "bend", "bendv", "locked")}
+def maim(new):
+    """Every fight starts whole, so take a part or two off some of the robots, for states with missing parts."""
+    off = torch.nn.functional.one_hot(torch.randint(2, 10, (N, 2)), 10).float() * (torch.rand(N, 2, 1) < 0.35)
+    s.cut = torch.where(new[:, None, None], off, s.cut)
+
+
+maim(torch.ones(N, dtype=torch.bool))
 with torch.no_grad():
     for step in range(75):
         # trained fighters plus noise, so states include real clashes and stumbles
@@ -40,7 +47,9 @@ with torch.no_grad():
                               dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
             for k, v in zip(before, keep):
                 setattr(s, k, v)
-        env.reset(env.step(play + 0.2 * torch.randn_like(mu))[1])
+        new = env.step(play + 0.2 * torch.randn_like(mu))[1]
+        env.reset(new)
+        maim(new)
     # staged thrusts: a blade's point just short of some part of the opponent, driven at it
     for speed in (2.5, 4.0, 7.0):
         s.reset(torch.ones(N, dtype=torch.bool), 0.0)
