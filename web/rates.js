@@ -20,8 +20,9 @@ export async function openRates() {
   if (!data) $("ratesNote").textContent = "Loading...";
   try {
     const r = await fetch("data/winrates.json");
-    if (!r.ok) throw new Error();
-    data = await r.json();
+    const d = r.ok ? await r.json() : null;
+    if (!d?.gens.length) throw new Error();
+    data = d;
   } catch {
     if (!data) { $("ratesNote").textContent = "No results yet."; $("ratesBody").hidden = true; return; }
   }
