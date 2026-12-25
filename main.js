@@ -5,6 +5,7 @@ import { Hud } from "./hud.js";
 import { Fight, HEADS, CUTS, HITS, CLASH, DOWN, STABS, TAPS, FEET } from "./sim.js";
 import { makeBrains } from "./brain.js";
 import { croucher } from "./scripted.js";
+import { openRates } from "./rates.js";
 
 const $ = (id) => document.getElementById(id);
 const M = await (await fetch("data/model.json")).json();
@@ -221,11 +222,12 @@ const keys = new Set();
 let yaw = 0, pitch = 0, auto = true, orbit = 0, showHud = true;
 let elev = 0.18, zoom = 1, spin = true;                     // orbit camera: height angle, distance factor, slow turn
 const setZoom = (z) => (zoom = Math.max(0.4, Math.min(4, z)));
+const PANELS = ["menu", "info", "rates"], reading = () => PANELS.some((p) => !$(p).hidden);
 const locked = () => document.pointerLockElement === $("view");
 let touching = matchMedia("(hover: none) and (pointer: coarse)").matches;
 $("view").addEventListener("click", () => {
   wakeAudio();
-  if ($("menu").hidden && $("info").hidden && !touching) $("view").requestPointerLock()?.catch?.(() => {});
+  if (!reading() && !touching) $("view").requestPointerLock()?.catch?.(() => {});
 });
 document.addEventListener("pointerlockchange", () => { if (locked()) takeControl(); else keys.clear(); });
 function takeControl() {
@@ -278,7 +280,7 @@ $("view").addEventListener("wheel", (e) => { if (auto) { setZoom(zoom * Math.exp
 const MOVE = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyC"];
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
-  if (MOVE.includes(e.code) && $("menu").hidden && $("info").hidden) { takeControl(); e.preventDefault(); }
+  if (MOVE.includes(e.code) && !reading()) { takeControl(); e.preventDefault(); }
   keys.add(e.code);
   if (e.repeat) return;
   wakeAudio();
@@ -291,6 +293,7 @@ addEventListener("keydown", (e) => {
     case "KeyK": sound = !sound; if (!sound) hush(); break;
     case "KeyM": toggleMenu(); break;
     case "KeyI": toggleInfo(); break;
+    case "KeyR": if (!$("toRates").hidden) toggleRates(); break;
   }
 });
 function togglePause() { paused = !paused; $("tPause").textContent = paused ? "Play" : "Pause"; }
@@ -301,6 +304,7 @@ function cycleSpeed() {
 for (const [id, act] of [["tMenu", () => toggleMenu()], ["tNew", newFight], ["tPause", togglePause], ["tSlow", cycleSpeed]])
   $(id).onclick = (e) => { wakeAudio(); act(); e.currentTarget.blur(); };
 $("close").onclick = () => toggleMenu();
+$("toRates").onclick = $("ratesClose").onclick = (e) => { e.currentTarget.blur(); toggleRates(); };
 $("about").onclick = $("infoClose").onclick = (e) => { e.currentTarget.blur(); toggleInfo(); };
 addEventListener("keyup", (e) => keys.delete(e.code));
 addEventListener("blur", () => keys.clear());
@@ -366,16 +370,13 @@ const LOOKS = { santa, grump };
 ["redLook", "blueLook"].forEach((id, r) => ($(id).onchange = () => { robots[r].wear(LOOKS[$(id).value]); $(id).blur(); }));
 $("gpu").onchange = () => { pick.gpu = $("gpu").checked; newFight(); };
 $("go").onclick = () => { score.red = score.blue = 0; newFight(); toggleMenu(); };
-function toggleInfo() {
-  $("menu").hidden = true;
-  $("info").hidden = !$("info").hidden;
-  if (!$("info").hidden) { document.exitPointerLock?.(); keys.clear(); }
+function toggle(panel) {                                    // one at a time; true if it is open now
+  for (const p of PANELS) $(p).hidden = p !== panel || !$(p).hidden;
+  if ($(panel).hidden) return false;
+  document.exitPointerLock?.(); keys.clear();
+  return true;
 }
-function toggleMenu() {
-  $("info").hidden = true;
-  $("menu").hidden = !$("menu").hidden;
-  if (!$("menu").hidden) { document.exitPointerLock(); keys.clear(); loadState(); }
-}
+const toggleInfo = () => toggle("info"), toggleMenu = () => toggle("menu") && loadState(), toggleRates = () => toggle("rates") && openRates();
 function chart(rows) {
   const c = $("chart"), g = c.getContext("2d"), W = c.width, H = c.height;
   g.clearRect(0, 0, W, H);
@@ -456,6 +457,7 @@ function loop(now) {
   });
 }
 await loadState();
+fetch("data/winrates.json", { method: "HEAD" }).then((r) => document.querySelectorAll(".forRates").forEach((e) => (e.hidden = !r.ok)));      // only once there are results
 newFight();
 requestAnimationFrame(loop);
 window.__game = { camera, get backend() { return backend; }, get result() { return result; }, get auto() { return auto; }, get orbit() { return { orbit, elev, zoom, spin }; }, get frames() { return frames; }, get head() { return head; }, pick, newFight };

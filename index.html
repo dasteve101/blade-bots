@@ -30,6 +30,18 @@
   .panel :focus-visible { outline: 2px solid #e8a030; }
   .red { color: #ff6a55; } .blue { color: #7aa0ff; }
   #chart { width: 100%; height: 110px; margin-top: 12px; background: #0c0907; display: block; position: static; image-rendering: auto; }
+  #rates { width: 720px; }
+  #rates .row { grid-template-columns: 60px 100px minmax(0, 160px); }
+  #rates h2 { margin: 12px 0 2px; font-size: 14px; color: #f0e4d0; }
+  #rates i { display: inline-block; width: 16px; height: 2px; margin-right: 6px; vertical-align: middle; }
+  #rates .legend span { margin-right: 18px; }
+  #rates .plot { position: relative; margin-top: 8px; }
+  #rateChart { width: 100%; height: 300px; display: block; background: #0c0907; font-size: 12px; touch-action: pan-y; }
+  #rateTip { position: absolute; top: 14px; padding: 6px 9px; background: #1a1410; border: 1px solid #6b5a48; pointer-events: none; white-space: nowrap; }
+  #rateTip p { margin: 0; } #rateTip b { color: #fff; }
+  #rates summary { cursor: pointer; margin-top: 8px; }
+  #rates table { border-collapse: collapse; margin-top: 6px; } #rates th, #rates td { padding: 1px 18px 1px 0; text-align: right; }
+  #ratesNote { margin: 8px 0 0; color: #a89880; }
   #stats, #backend, #keys { margin: 8px 0 0; }
   #keys { color: #a89880; display: grid; grid-template-columns: 110px 1fr; }
   #touch { display: none; position: fixed; top: calc(8px + env(safe-area-inset-top)); right: calc(8px + env(safe-area-inset-right)); gap: 6px; }
@@ -67,6 +79,7 @@
   <label id="ringRow" hidden>Ring <input type="range" id="ring"> <span id="ringSize"></span></label>
   <label class="check"><input type="checkbox" id="gpu" checked> Run brains on WebGPU</label>
   <button id="go">Start this fight</button>
+  <button id="toRates" class="forRates" hidden>Win rates</button>
   <canvas id="chart" width="588" height="220"></canvas>
   <div id="stats"></div>
   <div id="backend"></div>
@@ -83,6 +96,7 @@
     <span>Wheel</span><span>zoom the chase view</span>
     <span>H / K</span><span>HUD / sound</span>
     <span>I</span><span>about the robots</span>
+    <span class="forRates" hidden>R</span><span class="forRates" hidden>win rates</span>
     <span>M</span><span>close this menu</span>
   </div>
 </div>
@@ -93,6 +107,23 @@
     <span class="blue">blue</span> are different models: they shared their first lessons, then split, and each has learned
     only from its own side of the fight since. Pick an early generation in the menu to see how they began.</p>
   <button id="infoClose">Close</button>
+</div>
+<div id="rates" class="panel" hidden>
+  <h1>WIN RATES</h1>
+  <div id="ratesBody" hidden>
+    <div class="row">Fighter
+      <select id="rateSide" aria-label="Red or blue"><option value="red">Red</option><option value="blue">Blue</option></select>
+      <select id="rateGen" aria-label="Generation"></select>
+    </div>
+    <h2 id="rateTitle"></h2>
+    <div class="legend"><span><i style="background:#e0503c"></i>against red</span><span><i style="background:#5b84f0"></i>against blue</span></div>
+    <div class="plot"><svg id="rateChart" role="img" tabindex="0"></svg><div id="rateTip" hidden></div></div>
+    <details><summary>As a table</summary>
+      <table><thead><tr><th>Generation</th><th>v red</th><th>v blue</th></tr></thead><tbody id="rateTable"></tbody></table>
+    </details>
+  </div>
+  <p id="ratesNote"></p>
+  <button id="ratesClose">Close</button>
 </div>
 <script type="module" src="./main.js"></script>
 </body>
