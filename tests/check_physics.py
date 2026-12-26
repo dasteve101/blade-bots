@@ -192,6 +192,21 @@ slow = met(coming=False) + wait(25)
 most = sum(met() + wait(25) for _ in range(9))
 check("a block pays once, costs the attacker nothing, not if the blade cuts after all, and at most 4 times a fight", max(abs(a - b) for a, b in zip((*good, late, bad, slow, most), (E.BLOCK, 0, 0, 0, 0, 0, 3 * E.BLOCK))) < 1e-5,
       f"block {good}, a cut later {late}, a cut soon after {bad}, a blade not coming in {slow}, then nine more {most}")
+e.reset(all_)
+def hit(kick=0.0, stab=0.0, foe_up=True):                          # red lands one on blue
+    up = torch.ones(64, 2, dtype=torch.bool, device=dev)
+    up[:, 1] = foe_up
+    ev = dict(kick=torch.zeros(64, 2, device=dev), stab=torch.zeros(64, 2, 2, device=dev))
+    ev["kick"][:, 0], ev["stab"][:, 0, 0] = kick, stab
+    p = e.struck(ev, up)
+    assert (p[:, 1] == 0).all() and (p == p[:1]).all()
+    return p[0, 0].item()
+fallen = sum(hit(kick=6.0, foe_up=False) for _ in range(9))
+kicked, stabbed = sum(hit(kick=20.0) for _ in range(9)), sum(hit(stab=1.0, foe_up=False) for _ in range(9))
+e.reset(all_)
+again = hit(kick=3.5), hit(stab=1.0)
+check("kicks pay only at a robot on its feet, stabs at any, and 4 of each a fight at most", fallen == 0 and max(abs(a - b) for a, b in
+      zip((kicked, stabbed, *again), (4 * 0.4, 4 * 0.6, 0.16, 0.6))) < 1e-5, f"nine kicks at a fallen one {fallen}, at a standing one {kicked:.2f}, nine stabs {stabbed:.2f}, next fight {again}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all

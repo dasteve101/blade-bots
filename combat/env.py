@@ -39,6 +39,10 @@ LOW = 3.0
 # body fast enough to cut, and if that blade cuts within HELD ticks after all, the block is paid back. BLOCKS a fight at
 # most, so that winning always matters far more than tapping blades together.
 BLOCK, BLOCKS, HELD = 0.35, 4, 20
+# A small nudge to use the legs and the point of the blade: a kick pays KICK for each m/s over KICK_SPEED, 0.4 at most, and
+# a stab STAB. HITS of each a fight at most, and kicks only at a robot on its feet: by generation 35,000 blue had learned
+# to stand over a fallen red and kick it for a minute rather than finish it.
+KICK, STAB, HITS = 0.08, 0.6, 4
 # What the motors spend, per joule, so that they choose their moves rather than thrash. At generation 16,850 a robot ran at
 # about 3.5 kW, which makes 0.5 for a fight of 15 s. Standing still must never pay better than winning.
 EFFORT = 1e-5
@@ -62,6 +66,7 @@ class FightEnv:
         self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
         self.met = self.gap() < STRIKE + 0.5                # already within striking distance, or started there
         self.stood = self.footing(self.sim.touching())      # as it was a decision ago
+        self.hits = torch.zeros(n, 2, 2, device=device)     # kicks and stabs paid to each so far
         self.held = torch.zeros(n, 2, 2, device=device)     # ticks left in which each blade, once blocked, must not cut
         self.blocks = torch.zeros(n, 2, device=device)      # paid to each so far
 
@@ -184,6 +189,13 @@ class FightEnv:
         reason = torch.where(timeout, 6, reason)
         return lost, reason, timeout
 
+    def struck(self, ev, standing):
+        """Pay (n,2) for one tick's kicks and stabs. standing: which robots were on their feet."""
+        kick = (ev["kick"] > 0) & standing.flip(1) & (self.hits[..., 0] < HITS)
+        stab = torch.minimum(ev["stab"].sum(-1), HITS - self.hits[..., 1])
+        self.hits = self.hits + torch.stack((kick.float(), stab), -1)
+        return KICK * (ev["kick"] - KICK_SPEED).clamp(0, 5) * kick + STAB * stab
+
     def step(self, act):
         """act: (n, 2, CHUNK*ACT). Returns reward (n,2), end (n,), info.
 
@@ -194,13 +206,14 @@ class FightEnv:
         s = self.sim
         after = s.sealed                                    # already decided before this step
         a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
-        kick, kicks, stabs, joules, block, blocks = 0, 0, 0, 0, 0, 0
+        kick, kicks, stabs, struck, joules, block, blocks = 0, 0, 0, 0, 0, 0, 0
         events = []
         for k in range(CHUNK):
-            coming = self.coming()
+            coming, standing = self.coming(), s.down == 0
             ev = s.tick(s.action_to_target(a[:, :, k]))
             pay, made = self.blocked(ev, coming)
             block, blocks = block + pay, blocks + made
+            struck = struck + self.struck(ev, standing)
             kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
             kicks = kicks + (ev["kick"] > 0)
             stabs = stabs + ev["stab"].sum(-1)
@@ -252,8 +265,7 @@ class FightEnv:
                   - FLOOR[0] * floor - FLOOR[1] * touching    # only feet belong on the floor
                   + rise
                   # cuts pay nothing in themselves, only the win they lead to
-                  + 0.08 * kick                               # a small nudge to use the legs: 0.4 at most
-                  + 0.6 * stabs                               # and to try the point of the blade
+                  + struck
                   + block
                   - EFFORT * joules
                   - lost.float() * torch.where(X[:, :, 0, 2] < -0.6, RING, LOSS)
@@ -306,6 +318,7 @@ class FightEnv:
         self.worst = torch.where(mask[:, None], 0.0, self.worst)
         self.held = torch.where(mask[:, None, None], 0.0, self.held)
         self.blocks = torch.where(mask[:, None], 0.0, self.blocks)
+        self.hits = torch.where(mask[:, None, None], 0.0, self.hits)
         m = mask[:, None]
         self.stood = torch.where(m, self.footing(self.sim.touching()), self.stood)
         # parts already missing at the start do not count as cut off in this fight
