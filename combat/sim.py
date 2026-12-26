@@ -23,7 +23,7 @@ ACT = HINGES + 4    # and of the ankles: left roll, left pitch, right roll, righ
 ARENA_R = 8.0       # the real disc, always this size in the browser
 SMALL_R = 1.7       # in training some fights are on smaller discs, down to this, so that pushing pays.
                     # It is the least that fits the closest normal start, 1.6 m apart, with 0.9 m behind each
-SMALL_SHARE = 0.5   # share of training fights, get-up practice aside, on a disc of random size
+SMALL_SHARE = 0.5   # share of training fights, any get-up practice aside, on a disc of random size
 TICK = 1 / 60       # joint targets change at this rate
 SUBSTEPS = 8
 H = TICK / SUBSTEPS
@@ -82,7 +82,7 @@ TILTED = 0.4        # chance that a robot standing up starts tilted, any way, by
 TURNED = 1.0        # chance that a fight starts with each robot facing any way at all, not roughly at the other
 TILT_MOST = math.radians(45)     # by generation 41,000 the fighters save nearly all of these, and few past 60 degrees
 STEEP_MOST = math.radians(90)    # the same in fights marked steep: training's between the newest red and blue, who can get up again
-PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
+PRACTICE = 0.0      # share of training fights where both do, far apart, to practise getting up: 0.30 until they had learned to, by generation 40,000
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
 
