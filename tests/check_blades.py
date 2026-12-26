@@ -67,6 +67,7 @@ S.BLADE_GRIP = 0.4
 s.steel.view(1, 2, s.ng, 1)[:, :, _TIPS] = True
 s.reset(everyone, 0.0)
 s.tilted, s.turned = 1.0, 1.0
+s.steep[: n // 2] = True
 s.reset(everyone)
 deep = 0.02 - s.blades()[1][..., 2]
 fast, inside = 0.0, torch.ones(n, dtype=torch.bool)      # away from the rim, where robots drop off
@@ -75,6 +76,8 @@ for i in range(60):
     inside &= s.x[..., :2].norm(dim=-1).amax(1) < s.arena - 1
     fast = max(fast, whole()[inside][..., 2].max().item())
 check("leaning starts are not flung up", fast < 1.5, f"deepest start {deep.max():.2f} m, up at {fast:.2f} m/s at most, deepest after 1 s {(0.02 - s.blades()[1][..., 2])[inside].max():.3f} m")
+
+s.steep[:] = False
 
 # thrashing anywhere, on the floor or not: blades stay out of it, nothing explodes
 s.tilted, s.turned = 0.0, 0.0

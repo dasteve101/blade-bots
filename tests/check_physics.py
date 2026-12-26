@@ -486,6 +486,14 @@ lean = qrot(t.robots()[1][:, :, 0], torch.tensor([0., 0., 1.], device=dev).expan
 low = (t.x[:, t.gbody] + qrot(t.q[:, t.gbody], t.gloc.expand(512, -1, -1)))[..., 2].view(512, 2, t.ng)[:, :, :8].amin(-1)
 check("tilted starts lean by up to the limit and touch the floor", lean[:, 1].max() < S.TILT_MOST + 0.01 and lean[:, 1].mean() > 0.4 * S.TILT_MOST
       and low.abs().max() < 1e-3 and t.joint_error().max() < 1e-3, f"mean {lean[:, 1].mean():.2f} rad, most {lean[:, 1].max():.2f}, feet within {1000 * low.abs().max():.1f} mm of the floor")
+t.steep[:256] = True
+t.reset(torch.ones(512, dtype=torch.bool, device=dev))
+lean2 = qrot(t.robots()[1][:, :, 0], torch.tensor([0., 0., 1.], device=dev).expand(512, 2, 3))[..., 2].clamp(-1, 1).acos()
+a, b = lean2[:256, 1], lean2[256:, 1]
+check("fights marked steep start leaning by up to their own limit, the others as before, and steady robots straight",
+      0.9 * S.STEEP_MOST < a.max() < S.STEEP_MOST + 0.01 and a.mean() > 0.4 * S.STEEP_MOST and b.max() < S.TILT_MOST + 0.01 and lean2[:, 0].max() < 0.01 and t.joint_error().max() < 1e-3,
+      f"most {a.max():.2f} rad against {b.max():.2f}, mean {a.mean():.2f} against {b.mean():.2f}")
+t.steep[:] = False
 # facing any way at all, evenly, except the steady ones, who look roughly at the other
 t.turned, t.tilted = 1.0, 0.0
 t.reset(torch.ones(512, dtype=torch.bool, device=dev))

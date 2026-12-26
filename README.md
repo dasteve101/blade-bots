@@ -55,7 +55,8 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   About a third of training fights are on
   smaller discs, and going over the edge costs most, so that they learn to push.
 - In training, and when watched at home, robots start facing any way and many lean by up to 45 degrees, so they have to
-  find their balance and their opponent. The published site starts them upright and face to face. In training some also start lying down, and they can lie still for 10 seconds before they lose, so that they learn to
+  find their balance and their opponent. In training fights between the newest red and blue they lean by up to 90 degrees, so that
+  many fall and have to get up with an opponent about. The published site starts them upright and face to face. In training some also start lying down, and they can lie still for 10 seconds before they lose, so that they learn to
   get up. That practice begins from a crouch, and starts lower as they manage it; red and blue each move on at their own pace.
 
 ## How it works

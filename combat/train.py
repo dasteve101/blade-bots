@@ -154,6 +154,7 @@ def main():
     pool = tidy(out)
     frozen = None
     start = N - G * ng
+    env.sim.steep[:start] = True                        # older fighters cannot get up, so theirs start leaning less
     rows = torch.arange(start, N, device=dev).view(G, ng)
     side = torch.arange(G, device=dev) % 2
     learn = torch.ones(N, 2, device=dev)

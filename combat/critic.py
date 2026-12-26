@@ -39,6 +39,7 @@ def play(state, run, seed, out):
     sim, n = env.sim, FIGHTS
     sim.practice = sim.odd_start = 0.0
     sim.small, sim.tilted, sim.turned = SMALL_SHARE, TILTED, TURNED
+    sim.steep[:] = not seed % 2                             # as in training
     foe = torch.zeros(n, 2, TOLD - 2)
     learn = torch.ones(2, n, dtype=torch.bool)
     old = None

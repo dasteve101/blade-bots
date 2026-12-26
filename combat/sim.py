@@ -80,7 +80,8 @@ RISE = 4.0          # time on the floor (which decides who is up, not who loses)
 ODD_START = 0.15    # chance in training that a robot starts tilted, twisted or lying down
 TILTED = 0.4        # chance that a robot standing up starts tilted, any way, by up to TILT_MOST
 TURNED = 1.0        # chance that a fight starts with each robot facing any way at all, not roughly at the other
-TILT_MOST = math.radians(45)     # the fighters save nearly all of the first 12 degrees and hardly any past 23
+TILT_MOST = math.radians(45)     # by generation 41,000 the fighters save nearly all of these, and few past 60 degrees
+STEEP_MOST = math.radians(90)    # the same in fights marked steep: training's between the newest red and blue, who can get up again
 PRACTICE = 0.30     # share of training fights where both do, far apart, to practise getting up
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
@@ -412,7 +413,9 @@ class Sim:
         self.mid_move, self.reach = torch.zeros(n, 2, dtype=torch.bool, device=device), torch.full((2,), 0.05, device=device)
         self.odd_start, self.practice, self.tilted = ODD_START, PRACTICE, 0.0
         self.turned = 0.0
-        self.tilt_x, self.tilt_q = self._tilted_stands(4096)
+        self.tilt_x, self.tilt_q = self._tilted_stands(4096, TILT_MOST)
+        self.steep_x, self.steep_q = self._tilted_stands(4096, STEEP_MOST)
+        self.steep = torch.zeros(n, dtype=torch.bool, device=device)       # fights where those who start tilted do so by up to STEEP_MOST
         self.steady = torch.zeros(n, 2, dtype=torch.bool, device=device)      # these always start whole and standing straight
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
         self.sealed = torch.zeros(n, dtype=torch.bool, device=device)      # fight decided, no more cutting
@@ -459,15 +462,17 @@ class Sim:
         ok = (tip < 0).float().argsort(stable=True)[:want]
         return x[ok], q[ok], t[ok]
 
-    def _tilted_stands(self, m):
-        """The guard stance leaning any way, on the edge of a foot: some can be saved with a quick step, some cannot."""
+    def _tilted_stands(self, m, most):
+        """The guard stance leaning any way by up to most, on the edge of a foot: some can be saved with a quick step, some cannot."""
         d = self.device
-        ang, tilt = torch.rand(m, device=d) * 2 * math.pi, torch.rand(m, device=d) * TILT_MOST
+        ang, tilt = torch.rand(m, device=d) * 2 * math.pi, torch.rand(m, device=d) * most
         root = qexp(torch.stack((torch.cos(ang) * tilt, torch.sin(ang) * tilt, torch.zeros_like(ang)), -1))[:, None].expand(-1, NB, -1)
         x, q = qrot(root, self.stand_x.expand(m, -1, -1)), qmul(root, self.stand_q.expand(m, -1, -1))
         k = self.ng - len(_LOOSE)
         low = (x[:, self.gbody[:k]] + qrot(q[:, self.gbody[:k]], self.gloc[:, :k].expand(m, -1, -1)))[..., 2] - self.grad[0, :k, 0]
-        x[..., 2] -= low.amin(1, keepdim=True)
+        b = self.gbody[_TIPS]                               # far over forwards it is the blades that touch, not the feet
+        tip = (x[:, b] + qrot(q[:, b], self.gloc[:, _TIPS].expand(m, -1, -1)))[..., 2] - 0.02
+        x[..., 2] -= torch.cat((low, tip), 1).amin(1, keepdim=True)
         return x, q
 
     def add_moves(self, bank):
@@ -517,9 +522,11 @@ class Sim:
         o_ = odd[..., None, None]
         lean = ((torch.rand(n, 2, device=d) < self.tilted) & (noise >= 1) & ~self.steady)[..., None, None]
         which = torch.randint(0, len(self.tilt_x), (n, 2), device=d)
-        x = qrot(qy, torch.where(o_, self.odd_x[pick], torch.where(lean, self.tilt_x[which], self.stand_x)))
+        steep = self.steep[:, None, None, None]
+        tilt_x, tilt_q = torch.where(steep, self.steep_x[which], self.tilt_x[which]), torch.where(steep, self.steep_q[which], self.tilt_q[which])
+        x = qrot(qy, torch.where(o_, self.odd_x[pick], torch.where(lean, tilt_x, self.stand_x)))
         x = x + torch.cat((pos, o[..., None]), -1)[:, :, None]
-        q = qmul(qy, torch.where(o_, self.odd_q[pick], torch.where(lean, self.tilt_q[which], self.stand_q)))
+        q = qmul(qy, torch.where(o_, self.odd_q[pick], torch.where(lean, tilt_q, self.stand_q)))
         m = mask.view(n, 1, 1)
         self.x = torch.where(m, x.flatten(1, 2), self.x)
         self.q = torch.where(m, q.flatten(1, 2), self.q)
