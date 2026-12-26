@@ -60,7 +60,7 @@ export class Hud {
     if (off(1)) { g.fillStyle = "#17110d"; g.fillRect(x + 6, y + 13, 16, 2); }
   }
   draw(s) {
-    const { g, c } = this, W = c.width, H = c.height, bh = 44, y = H - bh;
+    const { g, c } = this, W = c.width, H = c.height, bh = 44, y = H - bh - s.lift;
     g.clearRect(0, 0, W, H);
     if (s.show) {
       const side = Math.floor(W * 0.38);

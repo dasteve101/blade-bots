@@ -24,6 +24,7 @@ camera.up.set(0, 0, 1);
 
 let picture = 480;                                          // height of the picture in pixels; less on slow machines
 const HUD_LINES = 240;
+let lift = 0;                                               // room under the status bar for the slider, in its lines
 function resize() {
   // in portrait, size by width instead so the status bar still fits
   const aspect = innerWidth / innerHeight, size = (n) => { const h = Math.round(Math.max(n, n / aspect)); return [Math.round(h * aspect), h]; };
@@ -36,6 +37,7 @@ function resize() {
   const side = Math.tan((25 * Math.PI) / 180);              // always see at least 50 degrees across
   camera.fov = Math.max(72, (Math.atan(side / camera.aspect) * 360) / Math.PI);
   camera.updateProjectionMatrix();
+  lift = Math.ceil(($("reel").offsetHeight * $("hud").height) / innerHeight);
 }
 addEventListener("resize", resize);
 resize();
@@ -86,7 +88,7 @@ function clang(pos, power, metal) {
   }
 }
 
-// ---- fight engine: physics and brains run here, a little ahead of playback --------
+// ---- fight engine: physics and brains run here, ahead of playback --------
 const RULES = { seconds: 60, down: M.down_seconds, aftermath: 200 };
 const pick = { run: null, red: "latest", blue: "latest", gpu: true, start: "whole", ring: M.arena };
 let frames = [], head = 0, done = 0, over = false, result = null;
@@ -125,13 +127,17 @@ async function newFight() {
     backend = brains.name;
     $("backend").textContent = brains.name === "WEBGPU" ? "Brains are running on WebGPU." : `Brains are running on the CPU (${made.why}).`;
     frames = []; callout = null; head = 0; done = 0; over = false; result = null; notice = "";
+    held = replayed = false; span = SPAN;
     names = [label("red"), label("blue")];
     const sides = [pick.red, pick.blue];
     sparks.clear();
     setDisc(sparks.R = fight.arena);
-    let after = 0;
+    let after = 0, began = performance.now();
     while (live() && !over) {
-      if (frames.length - head > 45) { await new Promise((r) => setTimeout(r, 15)); continue; }
+      // once well ahead of playback, go on at a third of the time at most: the slider gets the whole fight, the picture stays smooth
+      if (frames.length - head > 45) await new Promise((r) => setTimeout(r, Math.max(4, 2 * (performance.now() - began))));
+      if (!live()) return;
+      began = performance.now();
       const seen = see(), acts = await brains.act(seen), n = fight.moves;
       sides.forEach((s, r) => { if (s === CROUCHER) acts[r] = croucher(M, fight.free, seen[r], fight.t); });
       for (let k = 0; k < M.chunk; k++) {
@@ -184,13 +190,18 @@ function severed(f, was) {
     if (f[o] < 1 || was[o] >= 1) continue;
     const r = i / 10 | 0, part = i % 10, at = robots[r].wounds[part].pair[0].getWorldPosition(new THREE.Vector3());
     sparks.burst(at.x, at.y, at.z, 70, [1, 0.45, 0.1], 4);
-    for (let k = 0; k < 14; k++) sparks.stain(at.x + Math.random() * 1.6 - 0.8, at.y + Math.random() * 1.6 - 0.8);
     flash.position.copy(at); flash.intensity = 22;
     clang(at, 0.5, true); clang(at, 0.5, false);
     if (PART_NAME[part]) callout = { text: `${r ? "BLUE" : "RED"} LOSES ${/^[AEIOU]/.test(PART_NAME[part]) ? "AN" : part ? "A" : "ITS"} ${PART_NAME[part]}`, color: r ? "#7098ff" : "#ff5038", until: head + 80 };
   }
 }
+function scorch(f, was) {                                  // marks on the floor under every cut
+  const around = (x, y, n, wide) => { for (let i = 0; i < n; i++) sparks.stain(x + (Math.random() - 0.5) * wide, y + (Math.random() - 0.5) * wide); };
+  for (let i = 0; i < 20; i++) if (f[CUTS + i] >= 1 && was[CUTS + i] < 1) around(f[i * 7], f[i * 7 + 1], 14, 1.6);
+  for (let h = 0; h < 4; h++) { const o = HITS + h * 4; if (f[o] > 0) around(f[o + 1], f[o + 2], 1 + f[o] * 10, 0.8); }
+}
 function effects(f, was) {
+  scorch(f, was);
   severed(f, was);
   for (let h = 0; h < 4; h++) {
     const o = HITS + h * 4, d = f[o] * 60, tap = f[TAPS + h];      // share of a part cut through, as a strength
@@ -203,7 +214,6 @@ function effects(f, was) {
     if (f[STABS + h] && !(callout && head < callout.until)) callout = { text: `${h < 2 ? "RED" : "BLUE"} STABS`, color: h < 2 ? "#ff5038" : "#7098ff", until: head + 40 };
     hitAt.set(f[o + 1], f[o + 2], f[o + 3]);
     sparks.burst(hitAt.x, hitAt.y, hitAt.z, 8 + Math.min(40, d * 2), [1, 0.62, 0.15], 2 + d * 0.08);
-    for (let i = 0; i < 1 + d / 6; i++) sparks.stain(hitAt.x + Math.random() * 0.8 - 0.4, hitAt.y + Math.random() * 0.8 - 0.4);
     flash.position.copy(hitAt); flash.intensity = Math.max(flash.intensity, 4 + d * 0.8);
     clang(hitAt, 0.12 + d * 0.02, false);
   }
@@ -215,6 +225,39 @@ function effects(f, was) {
     flash.position.copy(hitAt); flash.intensity = Math.max(flash.intensity, 5);
     clang(hitAt, 0.05 + f[CLASH] * 0.03, true);
   }
+}
+
+// ---- the slider along the bottom: any part of the fight again, as in a video ------------
+const SPAN = 600;                                           // frames it shows until the length of the fight is known, if that is longer
+let span = SPAN, held = false, replayed = false;            // held: being dragged, so the fight waits
+function seek(to) {
+  if (!frames.length) return;
+  const was = done;
+  head = Math.max(0, Math.min(frames.length - 1, to)); done = Math.floor(head);
+  sparks.jump(done);
+  for (let i = was + 1; i <= done; i++) { sparks.now = i; scorch(frames[i], frames[i - 1]); }
+  callout = null; clashCool = 0; flash.intensity = 0; replayed = true;
+  hush();
+  if (head < 50) opened = null;                             // so the announcer says it again
+  if (result && head < result.tick) said = null;
+}
+function drag(e) {
+  const r = $("rail").getBoundingClientRect();
+  seek(((e.clientX - r.left) / r.width) * span);
+}
+$("reel").addEventListener("pointerdown", (e) => {
+  if (e.button || !frames.length) return;
+  $("reel").setPointerCapture(e.pointerId); held = true; drag(e);
+});
+$("reel").addEventListener("pointermove", (e) => { if (held && $("reel").hasPointerCapture(e.pointerId)) drag(e); });
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) $("reel").addEventListener(type, () => { held = false; wakeAudio(); $("reel").blur(); });
+function showReel(dt) {
+  const end = Math.max(1, frames.length - 1), at = (id, k) => ($(id).style.transform = `scaleX(${Math.min(1, k).toFixed(4)})`);
+  if (!held) span += ((over ? end : Math.max(SPAN, end * 1.2)) - span) * (1 - Math.exp(-9 * dt));      // stays put under a finger
+  at("ready", end / span); at("past", head / span);
+  $("knob").style.left = `${Math.min(100, (100 * head) / span).toFixed(2)}%`;
+  const s = (head / 60).toFixed(0);
+  if ($("reel").ariaValueNow !== s) Object.assign($("reel"), { ariaValueNow: s, ariaValueMax: (end / 60).toFixed(0), ariaValueText: `${s} seconds` });
 }
 
 // ---- camera and controls -----------------------------------------------------------
@@ -281,6 +324,7 @@ const MOVE = ["KeyW", "KeyA", "KeyS", "KeyD", "Space", "KeyC"];
 addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || e.target.tagName === "SELECT") return;
   if (MOVE.includes(e.code) && !reading()) { takeControl(); e.preventDefault(); }
+  if ((e.code === "ArrowLeft" || e.code === "ArrowRight") && !e.target.closest?.(".panel")) { seek(head + (e.code === "ArrowLeft" ? -60 : 60)); e.preventDefault(); }
   keys.add(e.code);
   if (e.repeat) return;
   wakeAudio();
@@ -289,7 +333,7 @@ addEventListener("keydown", (e) => {
     case "KeyP": togglePause(); break;
     case "KeyF": cycleSpeed(); break;
     case "KeyO": document.exitPointerLock?.(); auto = spin = true; elev = 0.18; zoom = 1; break;
-    case "KeyH": showHud = !showHud; break;
+    case "KeyH": showHud = !showHud; $("reel").hidden = !showHud; resize(); break;
     case "KeyK": sound = !sound; if (!sound) hush(); break;
     case "KeyM": toggleMenu(); break;
     case "KeyI": toggleInfo(); break;
@@ -409,30 +453,31 @@ function pace(dt) {
 
 // ---- main loop ------------------------------------------------------------------------------
 const HOW = { beheaded: "OFF WITH ITS HEAD", halved: "CUT IN HALF", disarmed: "DISARMED", ringout: "INTO THE VOID", knockdown: "KNOCKED DOWN", timeout: "OUT OF TIME" };
-let then = performance.now(), endWait = 0, counted = null, opened = null;
+let then = performance.now(), endWait = 0, counted = null, said = null, opened = null;
 function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(0.05, (now - then) / 1000);
   then = now;
-  const sdt = paused ? 0 : dt * speed;
+  const sdt = paused || held ? 0 : dt * speed;
   if (frames.length) {
     head = Math.min(head + sdt * 60, frames.length - 1);
     pose(head);
     trails.update(frames, head);
     showWounds(frames[Math.floor(head)]);
-    while (done < Math.floor(head)) { done++; effects(frames[done], frames[done - 1]); }
-    if (over && head >= frames.length - 1) {
+    while (done < Math.floor(head)) { sparks.now = ++done; effects(frames[done], frames[done - 1]); }
+    if (over && head >= frames.length - 1 && !held) {
       endWait += dt;
-      if (endWait > 0.6 && !paused) { endWait = -1e9; newFight(); }
+      if (endWait > (replayed ? 3 : 0.6) && !paused) { endWait = -1e9; newFight(); }
     } else endWait = 0;
   }
   const ended = result && head >= result.tick;
-  if (ended && counted !== result) {
+  if (ended && said !== result) {
+    said = result;
+    if (counted !== result && result.winner) score[result.winner]++;      // once, however often it is watched
     counted = result;
-    if (result.winner) score[result.winner]++;
-    announce(result.winner ?? "draw");
+    if (!held) announce(result.winner ?? "draw");
   }
-  if (frames.length && head < 50 && !ended && opened !== frames && announce("fight")) opened = frames;
+  if (frames.length && head < 50 && !ended && !held && opened !== frames && announce("fight")) opened = frames;
   sparks.step(sdt);
   flash.intensity *= Math.exp(-14 * dt);
   moveCamera(dt);
@@ -441,11 +486,12 @@ function loop(now) {
   renderer.render(scene, camera);
   post.render(renderer);
   pace(dt);
+  if (showHud) showReel(dt);
 
   const cur = frames[Math.floor(head)];
   const tick = ended ? result.tick : head;
   hud.draw({
-    show: showHud, cuts: [0, 1].map((r) => (cur ? cur.subarray(CUTS + r * 10, CUTS + r * 10 + 10) : new Float32Array(10))), time: tick / 60, paused, speed,
+    show: showHud, lift, cuts: [0, 1].map((r) => (cur ? cur.subarray(CUTS + r * 10, CUTS + r * 10 + 10) : new Float32Array(10))), time: tick / 60, paused, speed,
     red: [names[0], `WINS ${score.red}`], blue: [names[1], `WINS ${score.blue}`],
     count: cur ? [0, 1].map((r) => (ended || cur[DOWN + r] < 0.5 ? 0 : Math.ceil(M.down_seconds - cur[DOWN + r]))) : [0, 0],
     call: !ended && callout && head < callout.until ? callout : null,
@@ -460,4 +506,4 @@ await loadState();
 fetch("data/winrates.json", { method: "HEAD" }).then((r) => document.querySelectorAll(".forRates").forEach((e) => (e.hidden = !r.ok)));      // only once there are results
 newFight();
 requestAnimationFrame(loop);
-window.__game = { camera, get backend() { return backend; }, get result() { return result; }, get auto() { return auto; }, get orbit() { return { orbit, elev, zoom, spin }; }, get frames() { return frames; }, get head() { return head; }, pick, newFight };
+window.__game = { camera, get backend() { return backend; }, get result() { return result; }, get auto() { return auto; }, get orbit() { return { orbit, elev, zoom, spin }; }, get frames() { return frames; }, get head() { return head; }, get over() { return over; }, get score() { return score; }, get span() { return span; }, get paused() { return paused; }, seek, pick, newFight };

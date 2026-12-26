@@ -400,7 +400,7 @@ export class Sparks {
     this.pts = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.04, vertexColors: true, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false }));
     this.pts.frustumCulled = false;
     scene.add(this.pts);
-    this.stains = [];
+    this.stains = []; this.now = 0;                          // now: the frame being shown
     this.scene = scene;
     this.sg = new THREE.CircleGeometry(0.6, 9);
     this.sm = new THREE.MeshBasicMaterial({ color: 0x080504, transparent: true, opacity: 0.6, depthWrite: false });
@@ -419,8 +419,13 @@ export class Sparks {
     if (Math.hypot(x, y) > this.R - 0.2) return;
     const s = 0.04 + Math.random() * 0.1;
     const m = this.stains.length < 160 ? new THREE.Mesh(this.sg, this.sm) : this.stains.shift();
-    m.position.set(x, y, 0.006); m.scale.set(s, s, 1);
+    m.position.set(x, y, 0.006); m.scale.set(s, s, 1); m.at = this.now;
     this.scene.add(m); this.stains.push(m);
+  }
+  // after a jump to another part of the fight: no sparks in the air, and no marks from later on
+  jump(t) {
+    this.life.fill(0); this.p.fill(-999);
+    this.stains = this.stains.filter((m) => m.at <= t || void this.scene.remove(m));
   }
   clear() { for (const m of this.stains) this.scene.remove(m); this.stains.length = 0; }
   step(dt) {

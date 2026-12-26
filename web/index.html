@@ -49,9 +49,19 @@
           min-width: 58px; min-height: 44px; padding: 0 8px; touch-action: manipulation; }
   #touch button:active { background: #55402c; }
   #tSlow { width: 68px; }                      /* fits all its labels, so its neighbours stay put */
+  #reel { position: fixed; left: 0; right: 0; bottom: 0; height: 26px; padding: 0 12px env(safe-area-inset-bottom); background: #2c231b; cursor: pointer;
+          touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+  #reel[hidden] { display: none; }
+  #reel:focus-visible { outline: 2px solid #e8a030; outline-offset: -2px; }
+  #rail { position: relative; height: 100%; }
+  #rail i { position: absolute; left: 0; top: calc(50% - 3px); width: 100%; height: 6px; background: #0c0907; transform-origin: left; }
+  #rail #ready { background: #6b5a48; } #rail #past { background: #e8a030; }
+  #rail b { position: absolute; top: calc(50% - 8px); width: 8px; height: 16px; margin-left: -4px; background: #f0e4d0; border: 1px solid #0c0907; box-sizing: border-box; }
   .forTouch { display: none; }
   @media (hover: none) and (pointer: coarse) {
     #touch { display: flex; }
+    #reel { height: 40px; padding: 0 20px env(safe-area-inset-bottom); }
+    #rail b { top: calc(50% - 11px); width: 14px; height: 22px; margin-left: -7px; }
     .forTouch { display: block; } #menu #keys { display: none; }
     .panel { top: calc(12px + env(safe-area-inset-top)); left: 12px; width: 360px; max-height: calc(100% - 24px - env(safe-area-inset-top)); }
     .panel select, .panel button { font-size: 16px; min-height: 44px; }
@@ -63,6 +73,9 @@
 <body>
 <canvas id="view"></canvas>
 <canvas id="hud"></canvas>
+<div id="reel" role="slider" tabindex="0" aria-label="Place in the fight" aria-valuemin="0">
+  <div id="rail"><i></i><i id="ready"></i><i id="past"></i><b id="knob"></b></div>
+</div>
 <div id="touch">
   <button id="tNew">New</button><button id="tPause">Pause</button><button id="tSlow">Slow</button><button id="tMenu">Menu</button>
 </div>
@@ -83,7 +96,7 @@
   <canvas id="chart" width="588" height="220"></canvas>
   <div id="stats"></div>
   <div id="backend"></div>
-  <p class="forTouch">Drag to move around the fight. Pinch to zoom.</p>
+  <p class="forTouch">Drag to move around the fight. Pinch to zoom. Slide along the bottom to replay any part.</p>
   <button id="about" class="forTouch">About the robots</button>
   <button id="close" class="forTouch">Close</button>
   <div id="keys">
@@ -92,6 +105,7 @@
     <span>Shift</span><span>fly faster</span>
     <span>N</span><span>new fight</span>
     <span>P / F</span><span>pause / slow motion</span>
+    <span>Left / Right</span><span>back / on a second</span>
     <span>O</span><span>back to the chase view</span>
     <span>Wheel</span><span>zoom the chase view</span>
     <span>H / K</span><span>HUD / sound</span>
