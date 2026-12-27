@@ -84,6 +84,7 @@ def main():
     ap.add_argument("--std-decay", type=float, default=300, help="million samples over which noise shrinks")
     ap.add_argument("--save-every", type=int, default=50)
     ap.add_argument("--vram", type=float, default=0.10, help="max fraction of GPU memory")
+    ap.add_argument("--half", action="store_true", help="learn with half-precision matrix maths; weights, physics and fights stay in full")
     ap.add_argument("--device", default="cuda:0")
     ap.add_argument("--fresh", action="store_true", help="ignore existing checkpoints in the run")
     a = ap.parse_args()
@@ -120,6 +121,8 @@ def main():
     opt = torch.optim.Adam(brains.parameters(), lr=lr, eps=1e-5)
     if opt_state:
         opt.load_state_dict(grow_opt(opt_state, brains))
+    # Small gradients would vanish in half precision, so they are worked out scaled up. A step that overflows is left out.
+    scaler = torch.amp.GradScaler(a.device.split(":")[0], init_scale=1024.0, enabled=a.half)
     print(f"{P} brain(s), {actor_params(brains.state_dict())/1e3:.0f}k actor parameters each", flush=True)
 
     N, T = a.envs, a.horizon
@@ -208,6 +211,25 @@ def main():
         n_ = torch.arange(N, device=dev)
         nudges = Nudges(pack(torch.stack((n_ // 2 % 2 == 0, n_ // 4 % 2 == 0), 1)[..., None]), a.smooth, TICK, CHUNK)
 
+    fast = (lambda f: torch.compile(f, dynamic=False)) if a.device.startswith("cuda") else lambda f: f
+
+    def tally(stat, risen, info, speed, squats):
+        """Adds a decision's events to the round's. squats (G,): 1 for the group that faces the croucher, counted apart."""
+        new, i = [torch.zeros((), device=dev)] * 30, {k: v[:start] for k, v in info.items()}
+        d = i["decided"].float()
+        new[:5] = [d.sum(), (d * i["length"]).sum(), (d * i["won"][:, 0]).sum(), (d * i["won"][:, 1]).sum(), (d * i["lost_parts"].sum(-1)).sum()]
+        new[9:15] = [(i["reason"] == k).sum() for k in range(1, 7)]
+        fd, fw, s_ = info["decided"][rows], info["won"][rows], side[:, None].expand(G, ng)[..., None]
+        for k, won in ((6, 1 - s_), (7, s_)):
+            x = (fd & fw.gather(-1, won).squeeze(-1)).float().sum(-1)
+            new[k], new[k + 19] = (x * (1 - squats)).sum(), (x * squats).sum()
+        new[8] = speed.norm(dim=-1).mean() / T
+        new[15:17], new[21:25] = [i["stood"].sum(), i["fell"].sum()], [i["kicks"].sum(), i["arrive"].sum(), (i["arrive"] * i["pace"]).sum(), i["stabs"].sum()]
+        new[27:30] = [i["joules"].sum() / 2, i["fresh"].sum() * DT, i["blocks"].sum()]
+        return stat + torch.stack([x.float() for x in new]), risen + torch.stack([i[k].float().sum(0) for k in ("rose", "counted", "made", "tried")])
+    tally, squatting = fast(tally), fast(croucher.act)
+    squats = torch.zeros(G, device=dev)
+
     trend = [0.6, 0.6]                                  # running share of get-up practice that succeeds, red and blue
     log = open(out / "metrics.jsonl", "a")
     t_start = time.time()
@@ -220,6 +242,7 @@ def main():
                 learn[:] = 1
                 for g in range(G):
                     learn[rows[g], g % 2] = 0
+                    squats[g] = g == low
             # shrink exploration so the fighters learn real swings, not lucky jitter
             brains.std_cap = a.std_end + (0.5 - a.std_end) * max(0.0, 1 - steps / (a.std_decay * 1e6))
             stat, risen = torch.zeros(30, device=dev), torch.zeros(4, 2, device=dev)
@@ -241,41 +264,14 @@ def main():
                         fo = o[rows, side[:, None].expand(G, ng)]
                         fa = frozen.act(fo, sample=False)
                         if low is not None:
-                            fa[low] = croucher.act(fo[low][None], env.t[rows[low]][None] * DT)[0]
+                            fa[low] = squatting(fo[low][None], env.t[rows[low]][None] * DT)[0]
                         ea[rows, side[:, None].expand(G, ng)] = fa
                     buf["live"][t] = pack((~env.sim.beaten).float())   # a beaten robot has nothing to learn
                     r, end, info = env.step(ea)
-                    d = info["decided"]
                     buf["rew"][t] = pack(r)
                     buf["done"][t] = pack(info["over"].float())
-                    main_d = d[:start].float()
-                    stat[0] += main_d.sum()
-                    stat[1] += (main_d * info["length"][:start]).sum()
-                    stat[2] += (main_d * info["won"][:start, 0]).sum()
-                    stat[3] += (main_d * info["won"][:start, 1]).sum()
-                    stat[4] += (main_d * info["lost_parts"][:start].sum(-1)).sum()
-                    for k in range(1, 7):
-                        stat[8 + k] += (info["reason"][:start] == k).sum()
-                    fd = d[rows]
-                    fw = info["won"][rows]
-                    s_ = side[:, None].expand(G, ng)
-                    good, bad = fd & fw.gather(-1, 1 - s_[..., None]).squeeze(-1), fd & fw.gather(-1, s_[..., None]).squeeze(-1)
-                    for k, x in ((6, good), (7, bad)):
-                        squat = x[low].sum() if low is not None else 0      # against the croucher, counted apart
-                        stat[k] += x.sum() - squat
-                        stat[k + 19] += squat
-                    stat[8] += env.sim.v[:, 0, :2].norm(dim=-1).mean() / T
-                    stat[15] += info["stood"][:start].sum()
-                    stat[16] += info["fell"][:start].sum()
-                    for k, key in enumerate(("rose", "counted", "made", "tried")):
-                        risen[k] += info[key][:start].sum(0)
-                    stat[21] += info["kicks"][:start].sum()
-                    stat[24] += info["stabs"][:start].sum()
-                    stat[29] += info["blocks"][:start].sum()
-                    stat[27] += info["joules"][:start].sum() / 2
-                    stat[28] += info["fresh"][:start].sum() * DT
-                    stat[22] += info["arrive"][:start].sum()
-                    stat[23] += (info["arrive"] * info["pace"])[:start].sum()
+                    info.pop("events")
+                    stat, risen = tally(stat, risen, info, env.sim.v[:, 0, :2], squats)
                     env.reset(end)
                 buf["val"][T] = brains.value(brains.norm(pack(env.obs())), told())
                 adv = torch.zeros(T, P, B, device=dev)
@@ -299,32 +295,41 @@ def main():
                 F_["adv"] = (F_["adv"] - m) / (sd_ + 1e-6)
             M = T * B
             mb = M // a.minibatches
-            kls, vls = [], []
+            step = max(1, mb // 64)                          # few different sizes, so that memory can be used again
+            kls, vls, brain = [], [], torch.arange(P, device=dev)[:, None]
             for _ in range(a.epochs):
-                perm = torch.randperm(M, device=dev)
+                # An older fighter's moves and a beaten robot's weigh nothing, so each brain's are put last and left out. Both
+                # brains must learn from equally many at a time; the few more that takes for one of them change nothing.
+                perm = torch.randperm(M, device=dev)[:mb * a.minibatches].view(1, a.minibatches, mb).expand(P, -1, -1)
+                matters = F_["w"].gather(1, perm.flatten(1)).view_as(perm) > 0
+                most = [min(mb, -(-k // step) * step) for k in matters.sum(-1).amax(0).tolist()]
+                perm = perm.gather(-1, (~matters).byte().argsort(stable=True, dim=-1))
                 for i in range(a.minibatches):
-                    ix = perm[i * mb:(i + 1) * mb]
-                    whole = F_["w"][:, ix].sum(1, keepdim=True)
+                    ix = perm[:, i, :most[i]]
+                    whole = F_["w"].gather(1, ix).sum(1, keepdim=True)
                     opt.zero_grad(set_to_none=True)
                     kl_, vl_ = 0, 0
-                    for part in ix.chunk(PARTS):            # adds up to the same step as all at once, in less memory
-                        s = {k: v[:, part] for k, v in F_.items()}
-                        mu, std = brains.actor(s["obs"]), brains.std()
+                    for part in ix.chunk(PARTS, 1):            # adds up to the same step as all at once, in less memory
+                        s = {k: v[brain, part] for k, v in F_.items()}
+                        with torch.autocast(a.device.split(":")[0], torch.float16, enabled=a.half):
+                            mu, v = brains.actor(s["obs"]).float(), brains.value(s["obs"], s["told"]).float()
+                        std = brains.std()
                         lp = logp_of(mu, std, s["act"])
                         lr_ = lp - s["logp"]
                         ratio = lr_.clamp(-10, 10).exp()
                         ww = s["w"] / whole
                         pg = -(torch.minimum(ratio * s["adv"], ratio.clamp(.8, 1.2) * s["adv"]) * ww).sum()
-                        v = brains.value(s["obs"], s["told"])
                         vl = ((v - s["ret"]).square() * ww).sum()
                         bound = ((mu.abs() - 1.1).clamp_min(0).square().sum(-1) * ww).sum()
-                        loss = pg + 0.5 * vl - a.entropy * std.log().sum() * len(part) / len(ix) + a.bound * bound
-                        loss.backward()
+                        loss = pg + 0.5 * vl - a.entropy * std.log().sum() * part.shape[1] / ix.shape[1] + a.bound * bound
+                        scaler.scale(loss).backward()
                         with torch.no_grad():
                             kl_ = kl_ + (((ratio - 1) - lr_) * ww).sum() / P
                             vl_ = vl_ + vl.detach() / P
+                    scaler.unscale_(opt)
                     torch.nn.utils.clip_grad_norm_(brains.parameters(), 1.0)
-                    opt.step()
+                    scaler.step(opt)
+                    scaler.update()
                     kls.append(kl_)
                     vls.append(vl_)
                 kl = torch.stack(kls[-a.minibatches:]).mean().item()

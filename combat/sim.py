@@ -430,8 +430,10 @@ class Sim:
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
         self.sealed = torch.zeros(n, dtype=torch.bool, device=device)      # fight decided, no more cutting
         self.target = self.adef.expand(n, 2, ACT).clone()
-        self._sub = torch.compile(self._substep, dynamic=False) if compile else self._substep
-        self._bp = torch.compile(self._broadphase, dynamic=False) if compile else self._broadphase
+        # compiled, a whole stretch of work goes to the GPU as a few jobs instead of hundreds of small ones
+        fast = (lambda f: torch.compile(f, dynamic=False)) if compile else lambda f: f
+        self._bp = self._broadphase
+        self._sub, self._start, self._end = fast(self._substep), fast(self._begin), fast(self._finish)
 
     # -- poses -----------------------------------------------------------
     def fk(self, targets, root_x, root_q):
@@ -871,6 +873,16 @@ class Sim:
 
     def tick(self, target):
         """Advance 1/60 s with joint targets (n,2,ACT). Returns per-tick events."""
+        fixed, start, hits, rest = self._start(target)
+        x, q, v, w, bend = start
+        side, foot = self.side, 0
+        for _ in range(SUBSTEPS):
+            x, q, v, w, *hits, side, f, bend = self._sub(x, q, v, w, self.arena, *fixed, *hits, side, *rest[:2], bend, *rest[2:])
+            foot = foot + f
+        return self._end((x, q, v, w, bend), side, foot, fixed, hits, rest)
+
+    def _begin(self, target):
+        """What stays the same through a tick, how it starts, no hits yet, and what else the substeps need."""
         n = self.n
         target = self.target + SMOOTH * (target - self.target)
         self.target = target
@@ -903,12 +915,14 @@ class Sim:
         bestp = torch.zeros(n, 4, 3, device=self.device)
         bestc, bests = torch.zeros(n, 4, dtype=torch.long, device=self.device), torch.zeros(n, 4, device=self.device)
         clash, clashp = torch.zeros(n, 1, device=self.device), torch.zeros(n, 3, device=self.device)
-        foot, kick, side = 0, torch.zeros(n, 2, device=self.device), self.side
-        for _ in range(SUBSTEPS):
-            x, q, v, w, best, bestp, bestc, bests, clash, clashp, kick, side, f, bend = self._sub(
-                x, q, v, w, self.arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side,
-                ca, cb, bend, goal, akp, akd, atau, free)
-            foot = foot + f
+        kick = torch.zeros(n, 2, device=self.device)
+        return ((qt, att, motor, gon, pairs, pon), (x, q, v, w, bend),
+                (best, bestp, bestc, bests, clash, clashp, kick), (ca, cb, goal, akp, akd, atau, free))
+
+    def _finish(self, moved, side, foot, fixed, hits, rest):
+        """After the substeps: the new state, the motors' work, the cuts, and who is down."""
+        n, (x, q, v, w, bend), (qt, att, motor), goal, gone = self.n, moved, fixed[:3], rest[2], self.gone()
+        best, bestp, bestc, bests, clash, clashp, kick = hits
         self.x, self.q, self.v, self.w, self.side = x, q, v, w, side
         self.bend, self.bendv = bend, (bend - self.bend) / TICK
         self.foot = (foot > 0).float() * (1 - gone[..., [7, 9]])

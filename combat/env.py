@@ -57,7 +57,9 @@ class FightEnv:
         self.worst = torch.zeros(n, 2, device=device)       # highest the count got since each was last properly up
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
         self.lost_parts = torch.zeros(n, 2, device=device)
-        self._obs = torch.compile(self._observe, dynamic=False) if compile else self._observe
+        fast = (lambda f: torch.compile(f, dynamic=False)) if compile else lambda f: f
+        self._obs, self._open, self._count = fast(self._observe), fast(self._aim), fast(self._add)
+        self._close, self._again = fast(self._settle), fast(self._restart)
         self.sim.reset(torch.ones(n, dtype=torch.bool, device=device), noise)
         self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
         self.met = self.gap() < STRIKE + 0.5                # already within striking distance, or started there
@@ -194,21 +196,31 @@ class FightEnv:
         the winner learns to stay standing. info["over"] (n,2) marks whose episode
         finished on this step: the loser's when it loses, the winner's at the end.
         """
+        a = act.view(self.n, 2, CHUNK, ACT)
+        sums, events = [torch.zeros(self.n, 2, device=self.device)] * 5, []
+        for k in range(CHUNK):
+            coming, target = self._open(a[:, :, k])
+            ev = self.sim.tick(target)
+            sums = self._count(ev, coming, sums)
+            events.append(ev)
+        reward, end, info = self._close(sums)
+        return reward, end, dict(info, events=events)
+
+    def _aim(self, a):
+        return self.coming(), self.sim.action_to_target(a)
+
+    def _add(self, ev, coming, sums):
+        """Adds one tick's events to the decision's."""
+        kick, kicks, stabs, joules, blocks = sums
+        return (kick + (ev["kick"] - KICK_SPEED).clamp(0, 5), kicks + (ev["kick"] > 0), stabs + ev["stab"].sum(-1),
+                joules + ev["power"] * TICK, blocks + self.blocked(ev, coming))
+
+    def _settle(self, sums):
+        """Who has won, and what everyone is paid."""
         s = self.sim
         after = s.sealed                                    # already decided before this step
-        a = act.view(self.n, 2, CHUNK, ACT).clamp(-1, 1)
-        kick, kicks, stabs, joules, blocks = 0, 0, 0, 0, 0
-        events = []
-        for k in range(CHUNK):
-            coming = self.coming()
-            ev = s.tick(s.action_to_target(a[:, :, k]))
-            blocks = blocks + self.blocked(ev, coming)
-            kick = kick + (ev["kick"] - KICK_SPEED).clamp(0, 5)
-            kicks = kicks + (ev["kick"] > 0)
-            stabs = stabs + ev["stab"].sum(-1)
-            joules = joules + ev["power"] * TICK
-            events.append(ev)
-        self.t += 1
+        kick, kicks, stabs, joules, blocks = sums
+        self.t = self.t + 1
         self.worst = torch.maximum(self.worst, s.down)
         rose = (self.worst > 0.5) & (s.down == 0) & ~s.beaten
         self.worst = torch.where(s.down == 0, 0.0, self.worst)
@@ -270,7 +282,7 @@ class FightEnv:
                     tried=s.mid_move & (self.t == 75)[:, None], made=s.mid_move & (self.t == 75)[:, None] & (s.down == 0) & ~s.beaten,
                     rose=rose,
                     counted=lost & (reason == 5)[:, None], length=self.t.clone(), lost_parts=(s.cut >= 1).float().sum(-1) - self.lost_parts,
-                    kicks=kicks, stabs=stabs, blocks=blocks * fresh[:, None], joules=joules * ~after[:, None], fresh=fresh, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0], events=events)
+                    kicks=kicks, stabs=stabs, blocks=blocks * fresh[:, None], joules=joules * ~after[:, None], fresh=fresh, arrive=arrive, pace=pace.sum(-1), dist=dist[:, 0])
         return reward, end, info
 
     def taste(self, X, V, W, dirn, kick, stabs):
@@ -295,6 +307,9 @@ class FightEnv:
         return 10.0 * stabs + 0.05 * ((speed - 0.5).clamp(0, 5) * good * (1 - s.gone()[..., fore])).sum(-1)
 
     def reset(self, mask):
+        self._again(mask)
+
+    def _restart(self, mask):
         self.sim.reset(mask, self.noise)
         self.t = torch.where(mask, 0.0, self.t)
         self.ground = torch.where(mask[:, None], 0.0, self.ground)
