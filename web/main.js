@@ -50,7 +50,7 @@ function wakeAudio() {
   noise = ac.createBuffer(1, ac.sampleRate * 0.3, ac.sampleRate);
   const d = noise.getChannelData(0);
   for (let i = 0; i < d.length; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / d.length) ** 3;
-  for (const k of ["fight", "red", "blue", "draw"])
+  for (const k of ["fight", "red", "blue", "draw", "flawless"])
     fetch(`voice/${k}.mp3`).then((r) => r.arrayBuffer()).then((b) => ac.decodeAudioData(b)).then((b) => (lines[k] = b)).catch(() => {});
 }
 // ---- the announcer: recorded lines -------------------------------------------------
@@ -59,17 +59,29 @@ let speaking = null;
 function hush() {
   if (!speaking) return;
   speaking.vol.gain.setTargetAtTime(0, ac.currentTime, 0.04);
-  speaking.src.stop(ac.currentTime + 0.3);
+  for (const src of speaking.said) src.stop(ac.currentTime + 0.3);
   speaking = null;
 }
-function announce(line) {
+const THEN = { red: 2.0, blue: 1.65 };                      // seconds into the winner's call at which another line can follow
+function announce(line, then) {
   if (!ac || !sound || !lines[line]) return false;
   hush();
-  const src = ac.createBufferSource(), vol = ac.createGain();
-  src.buffer = lines[line]; vol.gain.value = 0.9;
-  src.connect(vol).connect(ac.destination); src.start(ac.currentTime);
-  speaking = { src, vol };
+  const vol = ac.createGain(), said = [], t = ac.currentTime;
+  vol.gain.value = 0.9; vol.connect(ac.destination);
+  for (const [k, at] of [[line, t], [then, t + THEN[line]]]) {
+    if (!lines[k]) continue;
+    const src = ac.createBufferSource();
+    src.buffer = lines[k]; src.connect(vol); src.start(at);
+    said.push(src);
+  }
+  speaking = { said, vol };
   return true;
+}
+// Did the winner get through the whole fight without a cut? What it lacked from the start does not count.
+function unhurt({ winner, tick }) {
+  if (!winner) return false;
+  const o = CUTS + (winner === "blue" ? 10 : 0), was = frames[0], now = frames[tick];
+  return now.subarray(o, o + 10).every((v, i) => v <= was[o + i]);
 }
 function clang(pos, power, metal) {
   if (!ac || !sound) return;
@@ -475,7 +487,7 @@ function loop(now) {
     said = result;
     if (counted !== result && result.winner) score[result.winner]++;      // once, however often it is watched
     counted = result;
-    if (!held) announce(result.winner ?? "draw");
+    if (!held) announce(result.winner ?? "draw", unhurt(result) ? "flawless" : undefined);
   }
   if (frames.length && head < 50 && !ended && !held && opened !== frames && announce("fight")) opened = frames;
   sparks.step(sdt);
