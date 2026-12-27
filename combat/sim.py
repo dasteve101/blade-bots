@@ -43,6 +43,9 @@ LIFT, RIM = (6.0, 3.0), 1.0
 MU_BODY = 0.3
 GRIPS = 2           # times per substep the floor grips again after the joints have moved
 KPAIRS = 12          # robot-vs-robot contacts tracked per env, besides the four pairs of blades
+# A robot is solid to itself too: its arms, blades and legs stop at its own body and each other, up to OWN contacts each.
+# Its own blade never cuts it, or it would learn to swing timidly. Overlap from the start is undone at OWN_OUT m/s at most.
+OWN, OWN_OUT = 4, 1.0
 SMOOTH = 0.35        # joint targets ease toward the command, so jitter is no weapon
 HIT_SPEED = 3.5     # m/s below which a blade does nothing
 # A stab lands within STAB_TIP of the point, moving mostly along the blade. It cuts
@@ -174,6 +177,9 @@ for side, bs in ((1, 7), (-1, 9)):                  # solid feet, heel to toe
     _CAPS.append((bs, _foot(-.05, 0, side, .05), _foot(.15, 0, side, .05), .05, 1.0))
 NC = len(_CAPS)
 HEAD_CAP = 4
+# which of a robot's own shapes can meet: any two that no joint holds together
+_JOINED = {frozenset(j[:2]) for j in _J} | {frozenset((c[0],)) for c in _CAPS}
+OWN_PAIRS = [(i, j) for i in range(NC) for j in range(i + 1, NC) if frozenset((_CAPS[i][0], _CAPS[j][0])) not in _JOINED]
 CAP_PART = [0 if i == HEAD_CAP else max(1, c[0]) for i, c in enumerate(_CAPS)]
 
 # ---------------------------------------------------------------- small maths
@@ -364,6 +370,10 @@ class Sim:
         self.crad = T([c[3] for c in _CAPS])
         i = torch.arange(NC, device=device) < 2
         self.both_blades = (i[:, None] & i[None]).float()
+        self.own_a, self.own_b = L([p[0] for p in OWN_PAIRS]), L([p[1] for p in OWN_PAIRS])
+        # which robot each side of a tracked pair belongs to: red against blue, then red's own, then blue's own
+        self.rob_a, self.rob_b = L([0] * (4 + KPAIRS + OWN) + [1] * OWN), L([1] * (4 + KPAIRS) + [0] * OWN + [1] * OWN)
+        self.foe = self.rob_a != self.rob_b
         self.cdmg = T([c[4] for c in _CAPS])
         self.cpart = L(CAP_PART)
         self.mass = T(MASS)
@@ -594,7 +604,8 @@ class Sim:
 
     def _broadphase(self, x, q, v, w, capon, ca, cb):
         """The four pairs of blades, then the KPAIRS other red/blue capsule pairs that are closest, or will be within the tick: a
-        fast blade comes from further off than the parts of two robots in a clinch are from each other."""
+        fast blade comes from further off than the parts of two robots in a clinch are from each other. Then the same for each
+        robot's own shapes against each other, OWN each."""
         n = x.shape[0]
         a, b = self._caps_world(x, q, ca, cb)
         ex = lambda t: t[:, :NC, None].expand(n, NC, NC, 3)
@@ -609,7 +620,17 @@ class Sim:
         dist = dist + 100 * (1 - capon[:, 0, :, None] * capon[:, 1, None])
         dist = dist + 1000 * self.both_blades
         blades = (self.blade_a * NC + self.blade_b).expand(n, 4)
-        return torch.cat((blades, dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices), 1)
+        near = [blades, dist.flatten(1).topk(KPAIRS, dim=1, largest=False).indices]
+        i, j = self.own_a, self.own_b
+        for r in (0, 1):
+            k, m, o = i + r * NC, j + r * NC, r * NB
+            p, u = seg_seg(a[:, k], b[:, k], a[:, m], b[:, m])
+            dist = (p - u).square().sum(-1).clamp_min(1e-12).sqrt()
+            closing = dot(at(self.cbody[j] + o, u) - at(self.cbody[i] + o, p), p - u).squeeze(-1) / dist
+            dist = dist - TICK * closing.clamp_min(0) - self.crad[i] - self.crad[j] + 100 * (1 - capon[:, r, i] * capon[:, r, j])
+            k = dist.topk(OWN, dim=1, largest=False).indices
+            near.append(i[k] * NC + j[k])
+        return torch.cat(near, 1)
 
     def _substep(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, best, bestp, bestc, bests, clash, clashp, kick, side,
                  ca, cb, bend, goal, akp, akd, atau, free):
@@ -627,14 +648,15 @@ class Sim:
         iIw = sym_from(qmat(q), self.iI.expand(n, -1, -1))
         up = torch.zeros_like(x[:, :1]) + self.grav.new_tensor([0., 0., 1.])
 
-        # robot-vs-robot contacts
+        # contacts between the robots, and of each with itself
         ia = torch.div(pairs, NC, rounding_mode="floor")
         ib = pairs - ia * NC
-        ba, bb = self.cbody[ia], self.cbody[ib] + NB
+        ba, bb = self.cbody[ia] + NB * self.rob_a, self.cbody[ib] + NB * self.rob_b
+        ca2, cb2 = ca.flatten(1, 2), cb.flatten(1, 2)
         loc = lambda t, i: t[0][i]
         Xa, Xb, Qa, Qb = take(x, ba), take(x, bb), take(q, ba), take(q, bb)
-        ends = lambda X, Q, i, rob: (X + qrot(Q, take(ca[:, rob], i)), X + qrot(Q, take(cb[:, rob], i)))
-        A0, A1, B0, B1 = *ends(Xa, Qa, ia, 0), *ends(Xb, Qb, ib, 1)
+        ends = lambda X, Q, i, rob: (X + qrot(Q, take(ca2, i + NC * rob)), X + qrot(Q, take(cb2, i + NC * rob)))
+        A0, A1, B0, B1 = *ends(Xa, Qa, ia, self.rob_a), *ends(Xb, Qb, ib, self.rob_b)
         pa, pb = seg_seg(A0, A1, B0, B1)
         d = pa - pb
         dist = d.square().sum(-1, keepdim=True).clamp_min(1e-10).sqrt()
@@ -643,7 +665,7 @@ class Sim:
         depth = thick - dist
         # Pairs that jumped through each other in this step, and blades still on the wrong side of
         # each other: put the contact where they met, facing back the way they came.
-        g0, s0, t0, c0 = crossing(*ends(take(x0, ba), take(q0, ba), ia, 0), *ends(take(x0, bb), take(q0, bb), ib, 1))
+        g0, s0, t0, c0 = crossing(*ends(take(x0, ba), take(q0, ba), ia, self.rob_a), *ends(take(x0, bb), take(q0, bb), ib, self.rob_b))
         g1, s1, t1, c1 = crossing(A0, A1, B0, B1)
         side = torch.cat((torch.where(side == 0, g0[:, :4].sign(), side), g0[:, 4:].sign()), 1)
         was = side * g0
@@ -670,7 +692,7 @@ class Sim:
             ca_, cb_ = cross(ra, dirn), cross(rb, dirn)
             return ma + mb + dot(ca_, sym_mul(Sa, ca_)) + dot(cb_, sym_mul(Sb, cb_))
         # what comes in is stopped dead, and overlap left over is undone at up to 6 m/s
-        most = 6 * H + (-dot(rel, nrm) * H).clamp_min(0)
+        most = torch.where(self.foe, 6.0, OWN_OUT)[None, :, None] * H + (-dot(rel, nrm) * H).clamp_min(0)
         lam = torch.where(hit, torch.minimum(depth, most), 0.0) / resp(nrm)
         slip = rel - dot(rel, nrm) * nrm
         sl = slip.square().sum(-1, keepdim=True).clamp_min(1e-12).sqrt()
@@ -688,7 +710,7 @@ class Sim:
             .scatter_add(1, e3(bb), -sym_mul(Sb, cross(rb, P)))
 
         # blade hits: slots are red-left, red-right, blue-left, blue-right
-        h = hit.squeeze(-1)
+        h = hit.squeeze(-1) & self.foe                      # a robot neither cuts nor kicks itself
         a_blade, b_blade = ia < 2, ib < 2
         slot = torch.stack((h & ~b_blade & (ia == 0), h & ~b_blade & (ia == 1),
                             h & ~a_blade & (ib == 0), h & ~a_blade & (ib == 1)), 1)
@@ -875,8 +897,8 @@ class Sim:
         atau = self.ankle_tau * torch.where(dead, DRAG, power) * H * H
         ca, cb = self._caps_local(bend)
         pairs = self._bp(x, q, v, w, capon, ca, cb)
-        pon = (torch.gather(capon[:, 0], 1, torch.div(pairs, NC, rounding_mode="floor"))
-               * torch.gather(capon[:, 1], 1, pairs % NC)) > 0
+        on = capon.flatten(1)
+        pon = (torch.gather(on, 1, torch.div(pairs, NC, rounding_mode="floor") + NC * self.rob_a) * torch.gather(on, 1, pairs % NC + NC * self.rob_b)) > 0
         best = torch.zeros(n, 4, device=self.device)
         bestp = torch.zeros(n, 4, 3, device=self.device)
         bestc, bests = torch.zeros(n, 4, dtype=torch.long, device=self.device), torch.zeros(n, 4, device=self.device)

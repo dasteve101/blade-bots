@@ -205,24 +205,27 @@ export class Fight {
     return [add(this.x[b], qrot(this.q[b], p)), add(this.x[b], qrot(this.q[b], q))];
   }
 
+  // The pairs of shapes that may touch in this tick: [gap, shape, shape, robot of the first, robot of the second]
   pickPairs(gone) {
-    const n = this.caps.length, A = [], B = [], out = [];
-    for (let i = 0; i < n; i++) { A.push(this.capWorld(i, 0)); B.push(this.capWorld(i, 1)); }
-    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
-      if ((i < 2 && j < 2) || gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) continue;
-      const [p, q] = segSeg(...A[i], ...B[j]), d = sub(p, q), dist = Math.sqrt(Math.max(1e-12, dot(d, d)));
-      const at = (b, u) => add(this.v[b], cross(this.w[b], sub(u, this.x[b])));
-      const closing = dot(sub(at(this.caps[j].b + this.NB, q), at(this.caps[i].b, p)), d) / dist;      // closest within the tick, see sim.py
-      out.push([dist - this.M.tick * Math.max(0, closing) - this.caps[i].rad - this.caps[j].rad, i, j]);
-    }
-    const blades = [0, 1, 2, 3].map((k) => [0, k >> 1, k & 1]);  // these can meet from far away within a tick
-    return [...blades, ...out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs)];
+    const n = this.caps.length, all = [0, 1].map((r) => this.caps.map((c, i) => this.capWorld(i, r))), foes = [], own = [[], []];
+    const at = (b, u) => add(this.v[b], cross(this.w[b], sub(u, this.x[b])));
+    const look = (out, i, j, r, s) => {
+      if (gone[r][this.caps[i].b] || gone[s][this.caps[j].b]) return;
+      const [p, q] = segSeg(...all[r][i], ...all[s][j]), d = sub(p, q), dist = Math.sqrt(Math.max(1e-12, dot(d, d)));
+      const closing = dot(sub(at(this.caps[j].b + s * this.NB, q), at(this.caps[i].b + r * this.NB, p)), d) / dist;      // closest within the tick, see sim.py
+      out.push([dist - this.M.tick * Math.max(0, closing) - this.caps[i].rad - this.caps[j].rad, i, j, r, s]);
+    };
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i > 1 || j > 1) look(foes, i, j, 0, 1);
+    for (const r of [0, 1]) for (const [i, j] of this.M.own_pairs) look(own[r], i, j, r, r);
+    const blades = [0, 1, 2, 3].map((k) => [0, k >> 1, k & 1, 0, 1]);  // these can meet from far away within a tick
+    const first = (out, k) => out.sort((a, b) => a[0] - b[0]).slice(0, k);
+    return [...blades, ...first(foes, this.M.kpairs), ...first(own[0], this.M.own), ...first(own[1], this.M.own)];
   }
 
-  // Did red shape i and blue shape j jump through each other or, for blades, are they still on the
+  // Did shape i of robot r and shape j of robot e jump through each other or, for blades, are they still on the
   // wrong side? Then where they met, on each, and the direction back. See _substep in sim.py.
-  passed(i, j, old, cur) {
-    const steel = i < 2 && j < 2, k = i * 2 + j, [g0, s0, t0, c0] = crossing(old[0][i], old[1][j]), [g1, s1, t1, c1] = crossing(cur[0][i], cur[1][j]);
+  passed(i, j, r, e, old, cur) {
+    const steel = i < 2 && j < 2 && r !== e, k = i * 2 + j, [g0, s0, t0, c0] = crossing(old[r][i], old[e][j]), [g1, s1, t1, c1] = crossing(cur[r][i], cur[e][j]);
     let side = (steel && this.side[k]) || Math.sign(g0);
     const was = side * g0;
     if (dot(c0, c1) < 0) side = -side;
@@ -231,13 +234,13 @@ export class Fight {
     const through = now < 0 && sa > 0 && sa < 1 && sb > 0 && sb < 1;
     if (steel) this.side[k] = through ? side : Math.sign(g1);
     const at = ([p, q], s) => mad(p, sub(q, p), s);
-    return through && [at(cur[0][i], sa), at(cur[1][j], sb), mul(c1, -side)];
+    return through && [at(cur[r][i], sa), at(cur[e][j], sb), mul(c1, -side)];
   }
 
   substep(rot, pairs, gone, ev) {
     const { M, x, q, v, w, im } = this, H = M.h, n = x.length, up = [0, 0, 1];
     const x0 = x.slice(), q0 = q.slice(), S = [], dth = [], shapes = () => [0, 1].map((r) => this.caps.map((c, i) => (used[r][i] ? this.capWorld(i, r) : null))), used = [{}, {}];
-    for (const [, i, j] of pairs) used[0][i] = used[1][j] = true;
+    for (const [, i, j, r, e] of pairs) used[r][i] = used[e][j] = true;
     const old = shapes();
     for (let i = 0; i < n; i++) {
       v[i] = [v[i][0], v[i][1], v[i][2] - M.grav * H];
@@ -251,13 +254,14 @@ export class Fight {
       dth[i] = [0, 0, 0];
     }
 
-    // robot-vs-robot contacts (Jacobi: gather first, then apply)
+    // contacts between the robots, and of each with itself (Jacobi: gather first, then apply)
     const hits = [], cnt = new Array(n).fill(0), cur = shapes();
-    for (const [, i, j] of pairs) {
-      if (gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) { if (i < 2 && j < 2) this.side[i * 2 + j] = Math.sign(crossing(cur[0][i], cur[1][j])[0]); continue; }
-      const through = this.passed(i, j, old, cur);
-      let [pa, pb] = segSeg(...cur[0][i], ...cur[1][j]);
-      const A = this.caps[i], B = this.caps[j], a = A.b, b = B.b + this.NB;
+    for (const [, i, j, r, e] of pairs) {
+      const foe = r !== e;
+      if (gone[r][this.caps[i].b] || gone[e][this.caps[j].b]) { if (i < 2 && j < 2) this.side[i * 2 + j] = Math.sign(crossing(cur[0][i], cur[1][j])[0]); continue; }
+      const through = this.passed(i, j, r, e, old, cur);
+      let [pa, pb] = segSeg(...cur[r][i], ...cur[e][j]);
+      const A = this.caps[i], B = this.caps[j], a = A.b + r * this.NB, b = B.b + e * this.NB;
       const d = sub(pa, pb), dist = Math.sqrt(Math.max(1e-10, dot(d, d)));
       let depth = A.rad + B.rad - dist, nrm = mul(d, 1 / dist);
       if (through) { [pa, pb, nrm] = through; depth = A.rad + B.rad - dot(sub(pa, pb), nrm); }
@@ -267,10 +271,11 @@ export class Fight {
       const rel = sub(add(v[a], cross(w[a], ra)), add(v[b], cross(w[b], rb))), speed = Math.sqrt(dot(rel, rel));
       const resp = (u) => { const ca = cross(ra, u), cb = cross(rb, u); return im[a] + im[b] + dot(ca, symMul(S[a], ca)) + dot(cb, symMul(S[b], cb)); };
       // what comes in is stopped dead, and overlap left over is undone at up to 6 m/s
-      const lam = Math.min(depth, 6 * H + Math.max(0, -dot(rel, nrm) * H)) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
+      const lam = Math.min(depth, (foe ? 6 : M.own_out) * H + Math.max(0, -dot(rel, nrm) * H)) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
       const sl = Math.sqrt(Math.max(1e-12, dot(slip, slip))), td = mul(slip, 1 / sl);
       const lt = Math.min((sl * H) / resp(td), M.mu_body * lam);
       hits.push({ a, b, ra, rb, P: mad(mul(nrm, lam), td, -lt), whole: through || i < 2 || j < 2 });
+      if (!foe) continue;                                   // a robot never cuts itself
       const ab = i < 2, bb = j < 2;
       if (ab && bb) {
         if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }

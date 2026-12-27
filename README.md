@@ -44,6 +44,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   counts from 2 m/s, cuts deepest in the head and trunk, and shoves the victim back. Blows cut up to three times as deep
   with the body moving into them as with a flick of the arm; thighs and the trunk are tougher than forearms. A lost arm
   takes its blade with it.
+- A robot is solid to itself too: its arms, blades and legs stop at its own body, but its own blades never cut it.
 - The fight runs on for a second and a half after a win, and the winner is trained
   to stay on its feet.
 - You lose when you are beheaded, cut in half, left with no arms, off the edge,

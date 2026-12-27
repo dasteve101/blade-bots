@@ -1,7 +1,7 @@
 """Hand-written opponents. Nothing here learns: each is a rule from what a robot sees and the time to joint commands.
 
 The croucher squats as low as it can, stays put, turns to face the other robot and slashes
-diagonally for ever, one arm after the other. High slashes pass over it.
+diagonally for ever, one arm after the other, clear of its own knees. High slashes pass over it.
 """
 import math
 import torch
@@ -11,10 +11,10 @@ from .sim import ACT, CHUNK, TICK
 # right elbow, left hip xyz, left knee, right hip xyz, right knee, then the ankles, which it keeps locked.
 # What a croucher is made of: angles in radians, times in seconds. Mirrored for the right side.
 CROUCH = dict(
-    knee=0.62, hip=-0.852, spread=0.346, lean=0.379,                         # the squat
-    up_x=-0.057, up_y=-1.761, up_z=-0.72, up_elbow=-1.871,                         # blade drawn back, high and outside
-    cut_x=-0.171, cut_y=-1.282, cut_z=-0.661, cut_elbow=-0.51,                     # and where the slash ends, low and across
-    twist=-0.023, beat=0.769, duty=0.515,                                       # waist into each slash; seconds for both arms; share spent cutting
+    knee=0.62, hip=-0.852, spread=0.36, lean=0.379,                         # the squat
+    up_x=-0.721, up_y=-2.032, up_z=-0.302, up_elbow=-2.2,                         # blade drawn back, high and outside
+    cut_x=-0.208, cut_y=-1.514, cut_z=-1.001, cut_elbow=-0.452,                     # and where the slash ends, low and across
+    twist=-0.062, beat=0.512, duty=0.486,                                       # waist into each slash; seconds for both arms; share spent cutting
     over=0.005,                                                          # how far ahead of the shins its weight belongs
 )
 # Balance. Forwards: how the hips, waist and knees answer the weight being ahead, its speed, and the hips' tilt and
