@@ -19,11 +19,13 @@ AFTER_STEPS = 45     # the winner must keep its feet this long (1.5 s) after the
 
 WIN = 10.0                                                  # for winning by cutting
 # A winner without a scratch gets this much more. It shrinks with every injury, to nothing once they add up to a whole part
-# cut off: at generation 33,500 only one winner in ten was untouched, too few to learn from if it were all or nothing.
-UNHURT = 2.0
+# cut off: at generation 33,500 only one winner in ten was untouched, too few to learn from if it were all or nothing. It was
+# 2 until generation 45,000, when still only one in ten was.
+UNHURT = 5.0
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
-TIMEOUT = 5.0                                               # what running out of time costs both. A win pays the same however long it takes
+TIMEOUT = 5.0                                               # what running out of time costs both
+EVEN, SLOW, FADE = 30.0, 5.0, 20.0                          # s: a win pays in full until EVEN, then ever less, down to SLOW less at the time limit
 # How much a reward keeps of its worth for every decision (30 a second) it lies ahead. All of it: fights are short and
 # always end, so a win counts the same however far off it is.
 GAMMA = 1.0
@@ -168,10 +170,16 @@ class FightEnv:
 
     def clock(self):
         """(n,2,2) Two views of how long the fight has been going, at a scale near 1: one steady, one that starts to fall
-        at 15 s, to -1 when time runs out. For the critic only: no reward depends on it."""
+        at 15 s, to -1 when time runs out. For the critic only."""
         curve = lambda t: math.exp(-t / 20)
         late = ((-self.t * DT / 20).exp() - curve(15)).clamp(max=0) / (curve(15) - curve(self.max_steps * DT))
         return torch.stack((self.t * DT / 15 - 1, late), -1)[:, None].expand(-1, 2, -1)
+
+    def haste(self):
+        """(n,) What being slow costs the winner: nothing until EVEN seconds, then growing to SLOW when time runs out."""
+        curve = lambda t: math.exp(-t / FADE)
+        end = self.max_steps * DT
+        return SLOW * ((-self.t * DT / FADE).exp() - curve(EVEN)).clamp(max=0) / (curve(EVEN) - curve(end))
 
     def judge(self):
         """Who has lost (n,2), why (index into REASONS), and whether time ran out."""
@@ -272,6 +280,7 @@ class FightEnv:
                   # a win because the other stayed on the floor pays less, unless it was maimed
                   + won.float() * torch.where(reason[:, None] <= 3, WIN, torch.where(reason[:, None] == 4, RING, WIN / 2 * (1 + maimed.flip(1))))
                   + won.float() * UNHURT * (1 - s.cut.sum(-1)).clamp_min(0)
+                  + won.float() * self.haste()[:, None]     # only the winner's, or losing fast would pay
                   - TIMEOUT * timeout.float()[:, None])
         if self.style:
             reward = reward + self.taste(X, V, W, dirn, kick, stabs)

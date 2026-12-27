@@ -447,10 +447,11 @@ off = (0.2 * (seen[1] - seen[0]) / (2 * eps) - o0[..., 277:289]).abs() * (o0[...
 check("each robot sees how fast and which way all four blade tips move", off.max() < 0.01 and o0[..., 277:289].abs().max() > 0.5,
       f"tips at up to {5 * o0[..., 277:289].abs().max():.0f} m/s, largest error {5 * off.max():.3f} m/s")
 
-# 15. neither side's pay depends on how long the fight took
-pay = {at: prize("cut", at)[0] - prize("none", at)[0] for at in (1.0, 5.0, 15.0, 30.0, 59.0)}
+# 15. a win after 30 s pays less, a quicker one nothing extra, and the loser's side of it never depends on the time
+pay = {at: prize("cut", at)[0] - prize("none", at)[0] for at in (1.0, 15.0, 30.0, 45.0, 59.0)}
 extra = [pay[at][0].item() - pay[15.0][0].item() for at in pay]
-check("a win pays the same however long it took, and a loss costs the same", max(map(abs, extra)) < 1e-3
+want = [min(0, 5 * (math.exp(-at / 20) - math.exp(-1.5)) / (math.exp(-1.5) - math.exp(-3))) for at in pay]
+check("a win pays the same until 30 s and then less, a loss always costs the same", max(abs(a - b) for a, b in zip(extra, want)) < 1e-3
       and max(abs(p[1] - pay[15.0][1]).item() for p in pay.values()) < 1e-3, f"extra {[round(v, 2) for v in extra]} at {list(pay)} s, loser {pay[1.0][1].item():.2f}")
 
 # 16. grip: planted feet stay put when pushed sideways, and never hold harder than the weight on them allows

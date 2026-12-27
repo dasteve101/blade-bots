@@ -50,7 +50,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   or lying still for 4 seconds with more than your feet on the floor. Any real movement starts that count again, so a robot
   that wriggles has to be finished off. Crouching is fine. A foot on its edge grips worse than a flat one.
   Blades meet the floor as well, and driving one into it pushes the robot back. A fight lasts a minute at most, and in training a win
-  pays the same however long it took, and a little more the less the winner was hurt. Cuts earn nothing in themselves; landing a stab, or a kick on a robot that is on its feet, earns a little the first few times,
+  pays the same for the first 30 seconds and then less and less, and up to half as much again the less the winner was hurt. Cuts earn nothing in themselves; landing a stab, or a kick on a robot that is on its feet, earns a little the first few times,
   and the energy their motors use costs a little.
   About half of training fights are on
   smaller discs, and going over the edge costs most, so that they learn to push.
