@@ -288,7 +288,7 @@ check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.4 and
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
 
 # 11. small training discs: starts fit on them, the edge is seen, and standing past it means falling
-from combat.env import FightEnv, LOSS, UNHURT, WIN
+from combat.env import FightEnv, LOSS, SPENT, UNHURT, WIN
 from combat.scripted import Croucher
 e = FightEnv(512, dev, compile=False)
 t = e.sim
@@ -319,7 +319,7 @@ def prize(how, at=15.0, hurt=0.0):
     e.sim.practice = e.sim.odd_start = 0.0
     e.reset(torch.ones(64, dtype=torch.bool, device=dev))
     e.sim.cut[:] = 0
-    e.sim.cut[:, 0, 3:5] = hurt / 2                         # red's injuries, on two parts
+    e.sim.cut[:, 0, 3:6] = hurt / 3                         # red's injuries, on three parts, none of them cut off
     e.t[:] = at * 30 - 1
     if how == "edge":
         e.sim.x[:, NB:, 2] -= 3
@@ -338,9 +338,9 @@ check("standing about pays next to nothing, and a minute is the limit", none[0].
 ends = {k: [round(v, 2) for v in (p[0] - none[0]).tolist()] for k, p in (("edge", edge), ("cutting", cut), ("staying down", down))}
 check("every unhurt win pays the same, and every loss costs the same", edge[1:] == (1, 4) and cut[1:] == (1, 1) and down[1:] == (1, 5) and none[1] == 0
       and all(abs(w - WIN - UNHURT) < 0.1 and abs(l + LOSS) < 0.1 for w, l in ends.values()), f"winner and loser: {ends}")
-less = [(prize("cut", hurt=h)[0] - prize("none", hurt=h)[0] - cut[0] + none[0]).tolist() for h in (0.5, 1.0, 1.6)]
-check("a winner gets more the less it is hurt, and the loser pays the same", max(abs(w + UNHURT * k) + abs(l) for (w, l), k in zip(less, (0.5, 1, 1))) < 0.05,
-      f"with injuries of 0.5, 1 and 1.6 parts the winner gets {[round(w, 2) for w, _ in less]}")
+less = [(prize("cut", hurt=h)[0] - prize("none", hurt=h)[0] - cut[0] + none[0]).tolist() for h in (0.5, 1.0, 1.6, 2.4)]
+check("a winner gets more the less it is hurt, and the loser pays the same", max(abs(w + UNHURT * k) + abs(l) for (w, l), k in zip(less, (0.5 / SPENT, 1 / SPENT, 1.6 / SPENT, 1))) < 0.05,
+      f"with injuries of 0.5, 1, 1.6 and 2.4 parts the winner gets {[round(w, 2) for w, _ in less]}")
 f = Sim(64, dev, compile=False)
 f.practice = f.odd_start = 0.0
 f.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)

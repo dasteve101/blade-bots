@@ -19,10 +19,10 @@ AFTER_STEPS = 45     # the winner must keep its feet this long (1.5 s) after the
 # A win is a win and a loss is a loss, however it came about. Until generation 46,200 pushing over the edge,
 # blocks, stabs and kicks paid extra, to show the fighters what works.
 WIN, LOSS = 10.0, 4.0
-# A winner without a scratch gets this much more. It shrinks with every injury, to nothing once they add up to a whole part
-# cut off: at generation 33,500 only one winner in ten was untouched, too few to learn from if it were all or nothing. It was
-# 2 until generation 45,000, when still only one in ten was.
-UNHURT = 10.0
+# A winner without a scratch gets this much more. It shrinks with every injury, to nothing once they add up to SPENT whole
+# parts cut off. All or nothing would teach little, with only one winner in ten untouched. It went at one part until just after
+# generation 50,000, when half of red's wins and two thirds of blue's were past that, with nothing to gain from more care.
+UNHURT, SPENT = 5.0, 2.0
 TIMEOUT = 5.0                                               # what running out of time costs both
 EVEN, SLOW = 15.0, 5.0                                      # s: a win pays in full until EVEN, then steadily less, down to SLOW less at the time limit
 # How much a reward keeps of its worth for every decision (30 a second) it lies ahead. All of it: fights are short and
@@ -268,7 +268,7 @@ class FightEnv:
                   # nothing for how it fights, only for how it ends and in what shape
                   - LOSS * lost.float()
                   + won.float() * (WIN + self.haste()[:, None])     # being slow costs only the winner, or losing fast would pay
-                  + won.float() * UNHURT * (1 - s.cut.sum(-1)).clamp_min(0)
+                  + won.float() * UNHURT * (1 - s.cut.sum(-1) / SPENT).clamp_min(0)
                   - TIMEOUT * timeout.float()[:, None])
         if self.style:
             reward = reward + self.taste(X, V, W, dirn, kick, stabs)
