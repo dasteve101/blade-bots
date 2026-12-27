@@ -19,6 +19,7 @@ case "$cmd" in
     exec .venv/bin/python -m combat.export "$@" ;;
   check) d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
     .venv/bin/python tests/check_physics.py "$@"
+    .venv/bin/python tests/check_kernel.py
     if ls runs/*/latest.pt >/dev/null 2>&1; then     # browser port vs Python
       HIP_VISIBLE_DEVICES=-1 CUDA_VISIBLE_DEVICES=-1 .venv/bin/python tests/golden.py "$d" && node tests/check_port.mjs "$d"
     fi ;;

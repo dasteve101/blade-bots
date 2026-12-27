@@ -433,6 +433,13 @@ class Sim:
         # compiled, a whole stretch of work goes to the GPU as a few jobs instead of hundreds of small ones
         fast = (lambda f: torch.compile(f, dynamic=False)) if compile else lambda f: f
         self._bp = self._broadphase
+        self.go = self.loop
+        if compile and torch.device(device).type == "cuda":         # one program for the whole loop is many times faster
+            from .kernel import Kernel
+            try:
+                self.go = Kernel(self)
+            except (OSError, RuntimeError, AttributeError) as e:
+                print(f"physics as separate steps, which is slower: {e}", flush=True)
         self._sub, self._start, self._end = fast(self._substep), fast(self._begin), fast(self._finish)
 
     # -- poses -----------------------------------------------------------
@@ -875,11 +882,17 @@ class Sim:
         """Advance 1/60 s with joint targets (n,2,ACT). Returns per-tick events."""
         fixed, start, hits, rest = self._start(target)
         x, q, v, w, bend = start
-        side, foot = self.side, 0
-        for _ in range(SUBSTEPS):
-            x, q, v, w, *hits, side, f, bend = self._sub(x, q, v, w, self.arena, *fixed, *hits, side, *rest[:2], bend, *rest[2:])
-            foot = foot + f
+        x, q, v, w, *hits, side, foot, bend = self.go(x, q, v, w, self.arena, *fixed, *hits, self.side, *rest[:2], bend, *rest[2:])
         return self._end((x, q, v, w, bend), side, foot, fixed, hits, rest)
+
+    def loop(self, x, q, v, w, arena, qt, att, motor, gon, pairs, pon, *more):
+        """All the substeps of a tick. kernel.py does the same as one program."""
+        *hits, side, ca, cb, bend, goal, akp, akd, atau, free = more
+        foot = 0
+        for _ in range(SUBSTEPS):
+            x, q, v, w, *hits, side, f, bend = self._sub(x, q, v, w, arena, qt, att, motor, gon, pairs, pon, *hits, side, ca, cb, bend, goal, akp, akd, atau, free)
+            foot = foot + f
+        return x, q, v, w, *hits, side, foot, bend
 
     def _begin(self, target):
         """What stays the same through a tick, how it starts, no hits yet, and what else the substeps need."""

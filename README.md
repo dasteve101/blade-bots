@@ -66,6 +66,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 | File | Role |
 |---|---|
 | `combat/sim.py` | Rigid-body physics for thousands of fights at once, in PyTorch |
+| `combat/tick.cpp`, `combat/kernel.py` | The same physics as one GPU program, which training uses because it is much faster. `tests/check_kernel.py` holds it to `sim.py` |
 | `combat/env.py` | What a robot sees, the rules, the rewards |
 | `combat/policy.py` | The brains: 310 inputs, six layers of 256, 46 outputs (420k weights), and the critic that judges them in training, which is also told what the opponent is |
 | `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
