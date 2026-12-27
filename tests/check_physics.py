@@ -165,12 +165,12 @@ e = E.FightEnv(64, dev, compile=False)
 e.sim.practice = e.sim.odd_start = e.sim.tilted = 0.0
 e.reset(all_)
 up, flat_x, flat_q = (e.sim.x.clone(), e.sim.q.clone()), limp[0], limp[1]
-paid, block, E.BLOCK = [], E.BLOCK, 0.0                             # thrown about like this, some blades meet
+paid = []
 for x, q in (up, (flat_x, flat_q), up, (flat_x, flat_q), up):        # stand, lie, stand, lie, stand
     e.sim.x, e.sim.q, e.sim.v, e.sim.w = x.clone(), q.clone(), 0 * e.sim.v, 0 * e.sim.w
     e.t[:] = 0
     paid.append(e.step(torch.zeros(64, 2, ACT * 2, device=dev))[0])
-paid, E.BLOCK = torch.stack(paid), block
+paid = torch.stack(paid)
 check("falling costs up to 3, rising pays it back, and doing it over and over earns nothing", -3.1 < paid[1].min() and paid[1].median() < -2 and (paid[1] + paid[2]).abs().max() < 0.1 and paid.sum(0).max() < 0.05,
       f"lying down {paid[1].median():.2f}, standing up {paid[2].median():+.2f}, twice over {paid.sum(0).mean():+.3f}")
 e.reset(all_)
@@ -180,33 +180,18 @@ def met(coming=True, cuts=False, speed=5.0):                       # red's left 
     dmg[:, 0, 0] = 0.1 * cuts
     way = torch.zeros(64, 2, 2, dtype=torch.bool, device=dev)
     way[:, 0, 0] = coming
-    p = e.blocked(dict(clash=torch.full((64,), 0.0 if cuts else speed, device=dev), clash_pos=(hand + 0.7 * (tip - hand))[:, 0, 0], dmg=dmg), way)[0]
-    assert (p[:, 0] == 0).all() and (p == p[:1]).all()              # and red, attacking, neither gains nor loses
-    return p[0, 1].item()                                          # what blue, defending, gets
+    p = e.blocked(dict(clash=torch.full((64,), 0.0 if cuts else speed, device=dev), clash_pos=(hand + 0.7 * (tip - hand))[:, 0, 0], dmg=dmg), way)
+    assert (p[:, 0] == 0).all() and (p == p[:1]).all()              # and nothing for red, attacking
+    return p[0, 1].item()                                          # blue's, defending
 def wait(k):
     return sum(met(speed=0.0) for _ in range(k))
-good = met(), met(), wait(25)                                      # paid once, not again while it is held off
+good = met(), met(), wait(25)                                      # counted once, not again while it is held off
 late = met(cuts=True)                                              # too late to spoil it
 bad = met() + wait(5) + met(cuts=True) + wait(25)
 slow = met(coming=False) + wait(25)
 most = sum(met() + wait(25) for _ in range(9))
-check("a block pays once, costs the attacker nothing, not if the blade cuts after all, and at most 4 times a fight", max(abs(a - b) for a, b in zip((*good, late, bad, slow, most), (E.BLOCK, 0, 0, 0, 0, 0, 3 * E.BLOCK))) < 1e-5,
+check("a block counts once, not if the blade cuts after all, and at most 4 times a fight", max(abs(a - b) for a, b in zip((*good, late, bad, slow, most), (1, 0, 0, 0, 0, 0, 3))) < 1e-5,
       f"block {good}, a cut later {late}, a cut soon after {bad}, a blade not coming in {slow}, then nine more {most}")
-e.reset(all_)
-def hit(kick=0.0, stab=0.0, foe_up=True):                          # red lands one on blue
-    up = torch.ones(64, 2, dtype=torch.bool, device=dev)
-    up[:, 1] = foe_up
-    ev = dict(kick=torch.zeros(64, 2, device=dev), stab=torch.zeros(64, 2, 2, device=dev))
-    ev["kick"][:, 0], ev["stab"][:, 0, 0] = kick, stab
-    p = e.struck(ev, up)
-    assert (p[:, 1] == 0).all() and (p == p[:1]).all()
-    return p[0, 0].item()
-fallen = sum(hit(kick=6.0, foe_up=False) for _ in range(9))
-kicked, stabbed = sum(hit(kick=20.0) for _ in range(9)), sum(hit(stab=1.0, foe_up=False) for _ in range(9))
-e.reset(all_)
-again = hit(kick=3.5), hit(stab=1.0)
-check("kicks pay only at a robot on its feet, stabs at any, and 4 of each a fight at most", fallen == 0 and max(abs(a - b) for a, b in
-      zip((kicked, stabbed, *again), (4 * 0.4, 4 * 0.6, 0.16, 0.6))) < 1e-5, f"nine kicks at a fallen one {fallen}, at a standing one {kicked:.2f}, nine stabs {stabbed:.2f}, next fight {again}")
 check("a dead robot slumps and then stops moving", stir < 0.6, f"5.5 s on, the fastest part of nine in ten moves at under {stir:.2f} m/s")
 
 # 9. stabs: point first cuts far deeper than the same speed edge on, and the trunk most of all
@@ -303,7 +288,7 @@ check("a stab shoves the victim back, equal and opposite", 0.4 < speed < 1.4 and
       f"victim {speed:.2f} m/s faster, attacker {(p1 - p0)[0].item() / sum(MASS):.2f} m/s, momentum change {(tot1 - tot0).abs().max():.4f}")
 
 # 11. small training discs: starts fit on them, the edge is seen, and standing past it means falling
-from combat.env import FightEnv, LOSS, RING, UNHURT, WIN
+from combat.env import FightEnv, LOSS, UNHURT, WIN
 from combat.scripted import Croucher
 e = FightEnv(512, dev, compile=False)
 t = e.sim
@@ -341,16 +326,18 @@ def prize(how, at=15.0, hurt=0.0):
         e.sim.x[:, NB:, :2] *= 20 / e.sim.x[:, NB:NB + 1, :2].norm(dim=-1, keepdim=True)
     if how == "cut":
         e.sim.cut[:, 1, 0] = 1
+    if how == "down":
+        e.finish, e.sim.down[:, 1] = False, e.down_limit + 1      # the plain count, as the other starts again when it stands
     if how == "late":
         e.t[:] = 60 * 30 - 1
     r, _, info = e.step(torch.zeros(64, 2, 2 * ACT, device=dev))
     return r.mean(0), info["won"][:, 0].float().mean().item(), info["reason"].float().mean().item()
-edge, cut, none, late = prize("edge"), prize("cut"), prize("none"), prize("late")
+edge, cut, down, none, late = (prize(k) for k in ("edge", "cut", "down", "none", "late"))
 check("standing about pays next to nothing, and a minute is the limit", none[0].abs().max() < 1e-3 and none[2] == 0 and late[2] == 6 and (late[0] + 5).abs().max() < 1e-3,
       f"idle {none[0].tolist()}, at one minute {late[0].tolist()}")
-check("wins pay what they should", edge[1:] == (1, 4) and cut[1:] == (1, 1) and none[1] == 0 and (edge[0] - none[0] - torch.tensor([RING + UNHURT, -RING], device=dev)).abs().max() < 0.5
-      and (cut[0] - none[0] - torch.tensor([WIN + UNHURT, -LOSS], device=dev)).abs().max() < 0.5,
-      f"winner and loser: edge {[round(k, 2) for k in (edge[0] - none[0]).tolist()]}, cutting {[round(k, 2) for k in (cut[0] - none[0]).tolist()]}")
+ends = {k: [round(v, 2) for v in (p[0] - none[0]).tolist()] for k, p in (("edge", edge), ("cutting", cut), ("staying down", down))}
+check("every unhurt win pays the same, and every loss costs the same", edge[1:] == (1, 4) and cut[1:] == (1, 1) and down[1:] == (1, 5) and none[1] == 0
+      and all(abs(w - WIN - UNHURT) < 0.1 and abs(l + LOSS) < 0.1 for w, l in ends.values()), f"winner and loser: {ends}")
 less = [(prize("cut", hurt=h)[0] - prize("none", hurt=h)[0] - cut[0] + none[0]).tolist() for h in (0.5, 1.0, 1.6)]
 check("a winner gets more the less it is hurt, and the loser pays the same", max(abs(w + UNHURT * k) + abs(l) for (w, l), k in zip(less, (0.5, 1, 1))) < 0.05,
       f"with injuries of 0.5, 1 and 1.6 parts the winner gets {[round(w, 2) for w, _ in less]}")
