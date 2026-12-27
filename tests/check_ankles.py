@@ -114,7 +114,7 @@ x = torch.baddbmm(old["actor.b.2"], x, old["actor.w.2"]).view(2, n, CHUNK, HINGE
 check("and move everything else exactly as before", (x - out[..., :HINGES]).abs().max() < 1e-5, f"largest difference {(x - out[..., :HINGES]).abs().max():.1e}")
 
 # the critic is told the time and the opponent: grown critics start by ignoring both, and only the critic gets them
-e.t[:] = 900                                                 # 30 s in, when being slow already costs a win something
+e.t[:] = 900                                                 # 30 s in, when being slow costs a win something
 told = torch.cat((e.clock(), torch.rand(n, 2, TOLD - 2)), -1).transpose(0, 1)
 g = Brains(2)
 g.load_state_dict(new)
@@ -129,6 +129,12 @@ with torch.no_grad():
     check("growing twice changes nothing", all(torch.equal(twice[k], new[k]) for k in new))
 g.value(no, told).square().sum().backward()
 check("and it can learn from them", g.critic.w[0].grad[:, :TOLD].abs().amax((0, 2)).min() > 0)
+h = Brains(2)
+h.load_state_dict(new)
+e.t[:] = torch.arange(n) % 1800
+for _ in range(3):
+    h.update_norm(e.obs().transpose(0, 1))
+check("the time keeps its own scale, while the other inputs' is learned", (h.mean[..., -1] == 0).all() and (h.var[..., -1] == 1).all() and (h.mean[..., :-1] != new["mean"][..., :-1]).any())
 e.t[:] = 0
 early = e.clock().clone()
 e.t[:] = e.max_steps

@@ -536,6 +536,7 @@ export class Fight {
     this.bend[me].forEach((b, k) => put(b, on[k])); this.bendv[me].forEach((b, k) => put(b, 0.1 * on[k]));
     put(this.target[me].slice(this.free.length));
     feet.forEach((g, i) => { const k = i >> 2; o.push(5 * clamp(on[k] * add(this.x[g.b], qrot(this.q[g.b], this.turned(g.p, k, this.bend[me][k])))[2], -0.4, 0.4)); });
+    o.push(this.t / M.even);                                // the time
     return Float32Array.from(o, (e) => clamp(e, -10, 10));
   }
 

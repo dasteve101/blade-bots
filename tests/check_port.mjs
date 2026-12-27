@@ -12,6 +12,7 @@ let after = 0, maimed = 0, hits = 0, stabs = 0, clashes = 0, n = 0, ms = 0;
 for (const c of cases) for (let i = 0; i < c.obs.length; i++) {
   const f = new Fight(model);
   for (const k of Object.keys(c.before)) f[k] = structuredClone(c.before[k][i]);
+  f.t = c.t[i];
   f.power = f.beaten.map((b) => (b ? model.beaten : 1));
   const obs = [f.observe(0), f.observe(1)], act = await brains.act(obs), nt = f.moves;
   err.obs.push(diff(obs.map((o) => [...o]), c.obs[i]));

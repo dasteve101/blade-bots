@@ -1,10 +1,9 @@
 """Fight rules, observations and rewards on top of the physics."""
-import math
 import torch
 from .sim import (Sim, ACT, HINGES, SHINS, ARENA_R, CHUNK, DOWN_SECONDS, HIT_SPEED, KICK_SPEED, NB, NJ, TICK, cross, dot, qconj, qmul, qrot, qvec2)
 
 ACT_DIM = ACT * CHUNK
-OBS_DIM = 309
+OBS_DIM = 310
 DT = TICK * CHUNK
 REASONS = ["none", "beheaded", "halved", "disarmed", "ringout", "knockdown", "timeout"]
 
@@ -25,7 +24,7 @@ UNHURT = 5.0
 LOSS = 4.0                                                  # cost of losing, except over the edge
 RING = 12.0                                                 # going over the edge costs this, and pays the other robot the same
 TIMEOUT = 5.0                                               # what running out of time costs both
-EVEN, SLOW, FADE = 30.0, 5.0, 20.0                          # s: a win pays in full until EVEN, then ever less, down to SLOW less at the time limit
+EVEN, SLOW = 15.0, 5.0                                      # s: a win pays in full until EVEN, then steadily less, down to SLOW less at the time limit
 # How much a reward keeps of its worth for every decision (30 a second) it lies ahead. All of it: fights are short and
 # always end, so a win counts the same however far off it is.
 GAMMA = 1.0
@@ -114,9 +113,9 @@ class FightEnv:
         s = self.sim
         X, Q, V, W = s.robots()
         hand, tip = s.blades()
-        return self._obs(X, Q, V, W, hand, tip, s.head(), s.cut, s.gone(), s.cool, s.foot, s.target, s.arena, s.bend, s.bendv, s.soles())
+        return self._obs(X, Q, V, W, hand, tip, s.head(), s.cut, s.gone(), s.cool, s.foot, s.target, s.arena, s.bend, s.bendv, s.soles(), self.t)
 
-    def _observe(self, X, Q, V, W, hand, tip, head, cut, gone, cool, foot, target, arena, bend, bendv, soles):
+    def _observe(self, X, Q, V, W, hand, tip, head, cut, gone, cool, foot, target, arena, bend, bendv, soles, t):
         """Joint points, angles and velocities of both robots, in own heading frame."""
         n, s = self.n, self.sim
         ex = torch.zeros_like(X[:, :, 0]) + X.new_tensor([1., 0., 0.])
@@ -165,21 +164,18 @@ class FightEnv:
             # added with the ankles, at the end so that older fighters still see what they learned to
             f(bend * shin), 0.1 * f(bendv * shin), target[..., HINGES:],          # 12
             5 * f(soles.view(n, 2, 2, 4) * shin).clamp(-.4, .4),          # 8: how the soles meet the floor
+            (t * DT / EVEN).view(n, 1, 1).expand(-1, 2, -1),                      # 1: the time, 1 when being slow starts to cost
         ]
         return torch.cat(parts, -1).clamp(-10, 10)
 
     def clock(self):
-        """(n,2,2) Two views of how long the fight has been going, at a scale near 1: one steady, one that starts to fall
-        at 15 s, to -1 when time runs out. For the critic only."""
-        curve = lambda t: math.exp(-t / 20)
-        late = ((-self.t * DT / 20).exp() - curve(15)).clamp(max=0) / (curve(15) - curve(self.max_steps * DT))
-        return torch.stack((self.t * DT / 15 - 1, late), -1)[:, None].expand(-1, 2, -1)
+        """(n,2,2) How long the fight has been going and what that costs a win now, at a scale near 1. For the critic only,
+        on top of the time that the fighters see."""
+        return torch.stack((self.t * DT / EVEN - 1, self.haste() / SLOW), -1)[:, None].expand(-1, 2, -1)
 
     def haste(self):
-        """(n,) What being slow costs the winner: nothing until EVEN seconds, then growing to SLOW when time runs out."""
-        curve = lambda t: math.exp(-t / FADE)
-        end = self.max_steps * DT
-        return SLOW * ((-self.t * DT / FADE).exp() - curve(EVEN)).clamp(max=0) / (curve(EVEN) - curve(end))
+        """(n,) What being slow costs the winner: nothing until EVEN seconds, then growing steadily to SLOW when time runs out."""
+        return -SLOW * (self.t * DT - EVEN).clamp_min(0) / (self.max_steps * DT - EVEN)
 
     def judge(self):
         """Who has lost (n,2), why (index into REASONS), and whether time ran out."""

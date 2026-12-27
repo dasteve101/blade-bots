@@ -8,7 +8,7 @@ from .sim import CHUNK
 
 HIDDEN = (256, 256)
 # What only the critic is told, before the robot's own inputs: two views of the clock, then what the opponent is (today's
-# rival, an older generation, a specialist or the croucher) and how far that older generation had got. Fighters never see it.
+# rival, an older generation, a specialist or the croucher) and how far that older generation had got. Of these, fighters see only the time.
 KINDS = ("rival", "older", "specialist", "croucher")
 TOLD = 2 + len(KINDS) + 1
 EXTRA = 4       # further layers of the last width that add to what they are given: x + elu(W x + b)
@@ -72,6 +72,9 @@ class Brains(nn.Module):
         self.var.copy_((self.var * self.count + v * b + d.square() * self.count * b / tot) / tot)
         self.mean.add_(d * b / tot)
         self.count.copy_(tot.clamp(max=2e8))
+        # the last input is the time, already at a scale near 1. Few fights last long, so scaling it by how it usually
+        # varies would push everything after 20 s or so past the limit in norm(), where it all looks the same
+        self.mean[..., -1], self.var[..., -1] = 0, 1
 
     def std(self):
         return self.log_std.clamp(math.log(0.08), math.log(self.std_cap)).exp()

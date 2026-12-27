@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 import torch
-from combat.env import FightEnv
+from combat.env import DT, FightEnv
 from combat.export import RUNS, brain_bytes, model_json
 from combat.policy import stack_fighters
 from combat.scripted import Croucher
@@ -30,6 +30,7 @@ def maim(new):
 
 
 maim(torch.ones(N, dtype=torch.bool))
+env.t = torch.randint(0, env.max_steps, (N,)).float()        # from any time in a fight
 with torch.no_grad():
     for step in range(75):
         # trained fighters plus noise, so states include real clashes and stumbles
@@ -43,7 +44,7 @@ with torch.no_grad():
             before, tgt = snap(), s.action_to_target(play.view(N, 2, 2, -1)[:, :, 0])
             keep = [getattr(s, k) for k in before]
             ev = s.tick(tgt)
-            cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), play=play.tolist(), target_in=tgt.tolist(), after=snap(),
+            cases.append(dict(before=before, t=(env.t * DT).tolist(), obs=o.tolist(), act=mu.tolist(), play=play.tolist(), target_in=tgt.tolist(), after=snap(),
                               dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
             for k, v in zip(before, keep):
                 setattr(s, k, v)
@@ -64,7 +65,7 @@ with torch.no_grad():
         before, tgt, o = snap(), s.adef.expand(N, 2, -1), env.obs()
         ev = s.tick(tgt)
         mu = brain.act(o.transpose(0, 1), sample=False).transpose(0, 1)
-        cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
+        cases.append(dict(before=before, t=(env.t * DT).tolist(), obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
                           dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
     # staged clashes: robots flung at each other, one of them spinning, blades crossing at up to 50 m/s
     for speed in (6.0, 12.0, 18.0, 24.0):
@@ -81,7 +82,7 @@ with torch.no_grad():
             before, tgt, o = snap(), s.adef.expand(N, 2, -1), env.obs()
             ev = s.tick(tgt)
             mu = brain.act(o.transpose(0, 1), sample=False).transpose(0, 1)
-            cases.append(dict(before=before, obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
+            cases.append(dict(before=before, t=(env.t * DT).tolist(), obs=o.tolist(), act=mu.tolist(), target_in=tgt.tolist(), after=snap(), staged=1,
                               dmg=ev["dmg"].view(N, 4).tolist(), stab=ev["stab"].view(N, 4).tolist(), gone=s.gone().tolist(), clash=ev["clash"].tolist()))
 low = Croucher(s)                                           # the scripted opponent, asked about the same moments at any time
 for c in cases:

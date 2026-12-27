@@ -50,7 +50,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   or lying still for 4 seconds with more than your feet on the floor. Any real movement starts that count again, so a robot
   that wriggles has to be finished off. Crouching is fine. A foot on its edge grips worse than a flat one.
   Blades meet the floor as well, and driving one into it pushes the robot back. A fight lasts a minute at most, and in training a win
-  pays the same for the first 30 seconds and then less and less, and up to half as much again the less the winner was hurt. Cuts earn nothing in themselves; landing a stab, or a kick on a robot that is on its feet, earns a little the first few times,
+  pays the same for the first 15 seconds and then steadily less, and up to half as much again the less the winner was hurt. Cuts earn nothing in themselves; landing a stab, or a kick on a robot that is on its feet, earns a little the first few times,
   and the energy their motors use costs a little.
   About half of training fights are on
   smaller discs, and going over the edge costs most, so that they learn to push.
@@ -66,7 +66,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 |---|---|
 | `combat/sim.py` | Rigid-body physics for thousands of fights at once, in PyTorch |
 | `combat/env.py` | What a robot sees, the rules, the rewards |
-| `combat/policy.py` | The brains: 309 inputs, six layers of 256, 46 outputs (420k weights), and the critic that judges them in training, which is also told the time and the opponent |
+| `combat/policy.py` | The brains: 310 inputs, six layers of 256, 46 outputs (420k weights), and the critic that judges them in training, which is also told what the opponent is |
 | `combat/train.py` | PPO self-play; a quarter of fights are against older generations |
 | `combat/critic.py` | Checks how well the critics foresee fights, red's and blue's apart, now and then during training |
 | `combat/versus.py` | Plays two generations against each other, with red and blue apart: `python -m combat.versus NEW.pt OLD.pt` |
