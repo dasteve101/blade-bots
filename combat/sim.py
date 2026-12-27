@@ -592,14 +592,20 @@ class Sim:
         b = X + qrot(Q, cb.flatten(1, 2))
         return a, b
 
-    def _broadphase(self, x, q, capon, ca, cb):
-        """The four pairs of blades, then the KPAIRS closest other red/blue capsule pairs."""
+    def _broadphase(self, x, q, v, w, capon, ca, cb):
+        """The four pairs of blades, then the KPAIRS other red/blue capsule pairs that are closest, or will be within the tick: a
+        fast blade comes from further off than the parts of two robots in a clinch are from each other."""
         n = x.shape[0]
         a, b = self._caps_world(x, q, ca, cb)
         ex = lambda t: t[:, :NC, None].expand(n, NC, NC, 3)
         ey = lambda t: t[:, None, NC:].expand(n, NC, NC, 3)
         p, r = seg_seg(ex(a), ex(b), ey(a), ey(b))
-        dist = (p - r).square().sum(-1).clamp_min(1e-12).sqrt() - self.crad[:, None] - self.crad[None]
+        dist = (p - r).square().sum(-1).clamp_min(1e-12).sqrt()
+        i, j = (t.expand(NC, NC).flatten() for t in (self.cbody[:, None], self.cbody[None] + NB))
+        p, r = p.flatten(1, 2), r.flatten(1, 2)
+        at = lambda i, u: v[:, i] + cross(w[:, i], u - x[:, i])
+        closing = dot(at(j, r) - at(i, p), p - r).view(n, NC, NC) / dist
+        dist = dist - TICK * closing.clamp_min(0) - self.crad[:, None] - self.crad[None]
         dist = dist + 100 * (1 - capon[:, 0, :, None] * capon[:, 1, None])
         dist = dist + 1000 * self.both_blades
         blades = (self.blade_a * NC + self.blade_b).expand(n, 4)
@@ -673,7 +679,9 @@ class Sim:
         P = lam * nrm - lt * tdir
         cnt = torch.zeros_like(x[..., :1]).scatter_add(1, ba.unsqueeze(-1), hit.float()) \
             .scatter_add(1, bb.unsqueeze(-1), hit.float()).clamp_min(1)
-        P = P / torch.where(t_, 1.0, torch.maximum(take(cnt, ba), take(cnt, bb)))      # a jump is undone in full
+        # where several parts meet they share the push, but a blade is always stopped in full, or it sinks through; so is a jump
+        whole = t_ | ((ia < 2) | (ib < 2)).unsqueeze(-1)
+        P = P / torch.where(whole, 1.0, torch.maximum(take(cnt, ba), take(cnt, bb)))
         e3 = lambda i: i.unsqueeze(-1).expand(-1, -1, 3)
         x = x.scatter_add(1, e3(ba), ma * P).scatter_add(1, e3(bb), -mb * P)
         dth = torch.zeros_like(x).scatter_add(1, e3(ba), sym_mul(Sa, cross(ra, P))) \
@@ -866,7 +874,7 @@ class Sim:
         akd = self.ankle_kd * torch.where(dead, DRAG, 1.0) * H         # a dead foot hangs loose, so that a limp robot crumples
         atau = self.ankle_tau * torch.where(dead, DRAG, power) * H * H
         ca, cb = self._caps_local(bend)
-        pairs = self._bp(x, q, capon, ca, cb)
+        pairs = self._bp(x, q, v, w, capon, ca, cb)
         pon = (torch.gather(capon[:, 0], 1, torch.div(pairs, NC, rounding_mode="floor"))
                * torch.gather(capon[:, 1], 1, pairs % NC)) > 0
         best = torch.zeros(n, 4, device=self.device)

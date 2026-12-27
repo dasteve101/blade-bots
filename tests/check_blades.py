@@ -122,5 +122,41 @@ for where in ("on the disc", "over the rim"):
         least = torch.minimum(least, e)
         gain = torch.maximum(gain, e - least)
     check(f"no energy from nothing {where}", gain.max() < 0.4 and gain.median() < 0.02, f"as height: {gain.median():.3f} m in the middle, {gain.max():.2f} m at most")
+# in a clinch, with many parts closer to each other than a fast blade is to what it is about to hit, bodies still stop blades
+torch.manual_seed(3)
+s.odd_start, s.tilted, s.turned = 0.0, 0.0, 0.0
+s.reset(everyone, 0.0)
+to = s.x[:, :1, :2] + 0.55 * torch.nn.functional.normalize(s.x[:, NB:NB + 1, :2] - s.x[:, :1, :2], dim=-1)
+s.x[:, NB:, :2] += to - s.x[:, NB:NB + 1, :2]
+def reach():
+    """Each blade and each part of the other robot, as lines: (n, robot, blade, part, 3) from, to; and which are still on."""
+    a, b = (t.view(n, 2, S.NC, 3) for t in s._caps_world(s.x, s.q, *s._caps_local(s.bend)))
+    on = 1 - s.gone()[..., s.cbody]
+    wide = lambda t: t[:, :, :2, None].expand(n, 2, 2, S.NC - 2, 3)
+    deep = lambda t: t.flip(1)[:, :, None, 2:].expand(n, 2, 2, S.NC - 2, 3)
+    return wide(a), wide(b), deep(a), deep(b), on[:, :, :2, None] * on.flip(1)[:, :, None, 2:] > 0
+crossed = sunk = touched = missed = 0
+index = torch.arange(S.NC)
+code = torch.stack((index[:2, None] * S.NC + index[2:], index[2:] * S.NC + index[:2, None]))       # as contacts are numbered: red's part, then blue's
+find, followed = s._bp, []
+s._bp = lambda *k: followed.append(find(*k)) or followed[-1]
+for i in range(150):
+    if i % 6 == 0:
+        goal = s.action_to_target(2.4 * torch.rand(n, 2, ACT) - 1.2)
+        goal[..., 11:] = s.adef[11:]                                                # arms and trunk thrash, legs stand
+    *old, on = reach()
+    s.tick(goal)
+    *now, still = reach()
+    on = on & still & (s.x[:, :, 2].amin(1) > 0)[:, None, None, None]
+    (g0, u0, k0, c0), (g1, u1, k1, c1) = S.crossing(*old), S.crossing(*now)
+    within = lambda *t: torch.stack([(x > 0) & (x < 1) for x in t]).all(0)
+    crossed += (on & within(u0, k0, u1, k1) & (g0 * g1 * (c0 * c1).sum(-1) < 0)).sum().item()
+    known = (code[None, ..., None] == followed.pop()[:, None, None, None]).any(-1)
+    p, q = S.seg_seg(*now)
+    deep = s.crad[2:] + s.crad[0] - (p - q).norm(dim=-1)
+    touched, missed, sunk = (k + (on & m).sum().item() for k, m in ((touched, deep > 0), (missed, (deep > 0) & ~known), (sunk, deep > 0.05)))
+s._bp = find
+check("in a clinch every blade that meets a body is noticed, and stopped", touched > 3000 and missed < 0.005 * touched and sunk < 0.006 * touched and crossed <= 2,
+      f"{touched} touches, {missed} not noticed, {sunk} sank in by more than 5 cm, {crossed} went through")
 print("all blade checks passed" if not bad else "FAILED: " + "; ".join(bad))
 sys.exit(bool(bad))

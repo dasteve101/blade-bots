@@ -210,8 +210,10 @@ export class Fight {
     for (let i = 0; i < n; i++) { A.push(this.capWorld(i, 0)); B.push(this.capWorld(i, 1)); }
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
       if ((i < 2 && j < 2) || gone[0][this.caps[i].b] || gone[1][this.caps[j].b]) continue;
-      const [p, q] = segSeg(...A[i], ...B[j]), d = sub(p, q);
-      out.push([Math.sqrt(dot(d, d)) - this.caps[i].rad - this.caps[j].rad, i, j]);
+      const [p, q] = segSeg(...A[i], ...B[j]), d = sub(p, q), dist = Math.sqrt(Math.max(1e-12, dot(d, d)));
+      const at = (b, u) => add(this.v[b], cross(this.w[b], sub(u, this.x[b])));
+      const closing = dot(sub(at(this.caps[j].b + this.NB, q), at(this.caps[i].b, p)), d) / dist;      // closest within the tick, see sim.py
+      out.push([dist - this.M.tick * Math.max(0, closing) - this.caps[i].rad - this.caps[j].rad, i, j]);
     }
     const blades = [0, 1, 2, 3].map((k) => [0, k >> 1, k & 1]);  // these can meet from far away within a tick
     return [...blades, ...out.sort((a, b) => a[0] - b[0]).slice(0, this.M.kpairs)];
@@ -268,7 +270,7 @@ export class Fight {
       const lam = Math.min(depth, 6 * H + Math.max(0, -dot(rel, nrm) * H)) / resp(nrm), slip = mad(rel, nrm, -dot(rel, nrm));
       const sl = Math.sqrt(Math.max(1e-12, dot(slip, slip))), td = mul(slip, 1 / sl);
       const lt = Math.min((sl * H) / resp(td), M.mu_body * lam);
-      hits.push({ a, b, ra, rb, P: mad(mul(nrm, lam), td, -lt), through });
+      hits.push({ a, b, ra, rb, P: mad(mul(nrm, lam), td, -lt), whole: through || i < 2 || j < 2 });
       const ab = i < 2, bb = j < 2;
       if (ab && bb) {
         if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }
@@ -288,8 +290,8 @@ export class Fight {
         if (s > ev.best[slot]) { ev.stab[slot] = +(stab > slash); ev.best[slot] = s; ev.pos[slot] = pa; ev.part[slot] = part; ev.body[slot] = ab ? b : a; }
       }
     }
-    for (const { a, b, ra, rb, P, through } of hits) {
-      const p = through ? P : mul(P, 1 / Math.max(cnt[a], cnt[b]));      // a jump is undone in full
+    for (const { a, b, ra, rb, P, whole } of hits) {
+      const p = whole ? P : mul(P, 1 / Math.max(cnt[a], cnt[b]));      // a jump is undone, and a blade stopped, in full
       x[a] = mad(x[a], p, im[a]); x[b] = mad(x[b], p, -im[b]);
       dth[a] = add(dth[a], symMul(S[a], cross(ra, p)));
       dth[b] = sub(dth[b], symMul(S[b], cross(rb, p)));
