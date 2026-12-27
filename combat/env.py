@@ -22,7 +22,7 @@ WIN, LOSS = 10.0, 4.0
 # A winner without a scratch gets this much more. It shrinks with every injury, to nothing once they add up to a whole part
 # cut off: at generation 33,500 only one winner in ten was untouched, too few to learn from if it were all or nothing. It was
 # 2 until generation 45,000, when still only one in ten was.
-UNHURT = 5.0
+UNHURT = 10.0
 TIMEOUT = 5.0                                               # what running out of time costs both
 EVEN, SLOW = 15.0, 5.0                                      # s: a win pays in full until EVEN, then steadily less, down to SLOW less at the time limit
 # How much a reward keeps of its worth for every decision (30 a second) it lies ahead. All of it: fights are short and
