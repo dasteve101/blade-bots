@@ -130,8 +130,8 @@ async function newFight() {
     if (pick.red === "latest" || pick.blue === "latest") await loadState();
     const loaded = await Promise.all([loadBrain("red"), loadBrain("blue")]), weights = loaded.map((b) => b.weights), scripted = [pick.red === CROUCHER, pick.blue === CROUCHER];
     const fight = new Fight(M, scripted, pick.ring, loaded.map((b, r) => scripted[r] || !b.ankles));
-    // as in some training fights: each has lost a leg, left or right, at the hip or the knee
-    if (pick.start === "oneleg") for (const c of fight.cut) c[6 + Math.floor(Math.random() * 4)] = 1;
+    // as in some training fights: each has lost an arm or a leg, left or right, whole or from the elbow or knee
+    if (pick.start === "limb") for (const c of fight.cut) c[2 + Math.floor(Math.random() * 8)] = 1;
     const see = () => [fight.observe(0), fight.observe(1)];
     const made = await makeBrains(M.layers, weights, see(), pick.gpu);
     brains = made.brains;
