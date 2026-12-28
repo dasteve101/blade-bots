@@ -173,6 +173,17 @@ for x, q in (up, (flat_x, flat_q), up, (flat_x, flat_q), up):        # stand, li
 paid = torch.stack(paid)
 check("falling costs up to 3, rising pays it back, and doing it over and over earns nothing", -3.1 < paid[1].min() and paid[1].median() < -2 and (paid[1] + paid[2]).abs().max() < 0.1 and paid.sum(0).max() < 0.05,
       f"lying down {paid[1].median():.2f}, standing up {paid[2].median():+.2f}, twice over {paid.sum(0).mean():+.3f}")
+e.sim.maimed[:] = True
+e.reset(all_)
+legless, paid = e.sim.cut[..., 6:].amax(-1) >= 1, []
+for x, q in (up, (flat_x, flat_q), (flat_x, flat_q), up):            # stand, lie, stay down, stand
+    e.sim.x, e.sim.q, e.sim.v, e.sim.w = x.clone(), q.clone(), 0 * e.sim.v, 0 * e.sim.w
+    e.t[:] = 0
+    paid.append(e.step(torch.zeros(64, 2, ACT * 2, device=dev))[0])
+_, fell, _, rose = ((p[legless].median() / p[~legless].median()).item() for p in paid)
+check("a robot that starts without a leg pays half as much for falling, and gets half back", 0.4 < fell < 0.6 and 0.4 < rose < 0.6 and sum(paid).max() < 0.05,
+      f"{fell:.2f} and {rose:.2f} of what one without an arm does")
+e.sim.maimed[:] = False
 e.reset(all_)
 hand, tip = e.sim.blades()
 def met(coming=True, cuts=False, speed=5.0):                       # red's left blade comes in and meets a blade, or cuts

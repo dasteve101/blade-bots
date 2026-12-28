@@ -36,6 +36,8 @@ FLOOR = (.0005, .0002)
 # only the feet touch, however low the crouch. What is paid is only ever the change, so nothing is earned by falling and
 # rising over and over, or by thrashing about, and a robot that loses on the floor never gets it back.
 LOW = 3.0
+EASE = 0.5         # share of both that a robot pays that started the fight without a leg, as it can hardly help falling. One lost in
+                   # the fight changes nothing, or losing it on the floor would pay
 # Blocks are counted for the log only: a blade that was coming at the body fast enough to cut is met by a blade, and does
 # not cut within HELD ticks after all. BLOCKS a fight at most, from when they were paid for, to compare with those days.
 BLOCKS, HELD = 4, 20
@@ -57,6 +59,7 @@ class FightEnv:
         self.worst = torch.zeros(n, 2, device=device)       # highest the count got since each was last properly up
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
         self.lost_parts = torch.zeros(n, 2, device=device)
+        self.ease = torch.ones(n, 2, device=device)         # share of the cost of falling and lying that each pays
         fast = (lambda f: torch.compile(f, dynamic=False)) if compile else lambda f: f
         self._obs, self._open, self._count = fast(self._observe), fast(self._aim), fast(self._add)
         self._close, self._again = fast(self._settle), fast(self._restart)
@@ -76,9 +79,9 @@ class FightEnv:
         return ((self.sim.head()[..., 2] - 0.15) / 1.45).clamp(0, 1)
 
     def footing(self, touching):
-        """(n,2): LOW with only the feet on the floor, down to 0 lying flat on it."""
+        """(n,2): LOW with only the feet on the floor, down to 0 lying flat on it, or half way for one that started without a leg."""
         hips = ((self.sim.robots()[0][:, :, 0, 2] - 0.15) / 0.8).clamp(0, 1)
-        return LOW * torch.where(touching == 0, 1.0, (self.height() + hips) / 2)
+        return LOW * (1 - self.ease * torch.where(touching == 0, 0.0, 1 - (self.height() + hips) / 2))
 
     def coming(self):
         """(n, attacker, blade): is its tip near the other's trunk, and closing in fast enough to cut?"""
@@ -262,7 +265,7 @@ class FightEnv:
         pace = self.ground / (self.t * DT).clamp_min(0.2)[:, None]
         # no pay for how it stands or where it looks, so that it can try any position
         reward = (self.poise * tall * up.clamp(0, 1)          # first lesson only
-                  - FLOOR[0] * floor - FLOOR[1] * touching    # only feet belong on the floor
+                  - self.ease * (FLOOR[0] * floor + FLOOR[1] * touching)    # only feet belong on the floor
                   + rise
                   - EFFORT * joules
                   # nothing for how it fights, only for how it ends and in what shape
@@ -319,6 +322,7 @@ class FightEnv:
         self.held = torch.where(mask[:, None, None], 0.0, self.held)
         self.blocks = torch.where(mask[:, None], 0.0, self.blocks)
         m = mask[:, None]
+        self.ease = torch.where(m, torch.where(self.sim.cut[..., 6:].amax(-1) >= 1, EASE, 1.0), self.ease)
         self.stood = torch.where(m, self.footing(self.sim.touching()), self.stood)
         # parts already missing at the start do not count as cut off in this fight
         self.lost_parts = torch.where(m, (self.sim.cut >= 1).float().sum(-1), self.lost_parts)
