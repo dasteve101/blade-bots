@@ -86,6 +86,10 @@ TURNED = 1.0        # chance that a fight starts with each robot facing any way 
 TILT_MOST = math.radians(45)     # by generation 41,000 the fighters save nearly all of these, and few past 60 degrees
 STEEP_MOST = math.radians(90)    # the same in fights marked steep: training's between the newest red and blue, who can get up again
 PRACTICE = 0.0      # share of training fights where both do, far apart, to practise getting up: 0.30 until they had learned to, by generation 40,000
+# Share of the fights that run at once in training where both always start without one limb, any one each, gone at the
+# shoulder, elbow, hip or knee. A fixed set, not a chance for each fight: at first those without a leg last ten times as long as
+# others, and would fill up the training.
+MAIMED = 0.05
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
 
@@ -425,6 +429,7 @@ class Sim:
         self.turned = 0.0
         self.tilt_x, self.tilt_q = self._tilted_stands(4096, TILT_MOST)
         self.steep_x, self.steep_q = self._tilted_stands(4096, STEEP_MOST)
+        self.maimed = torch.zeros(n, dtype=torch.bool, device=device)      # fights where both start without a limb
         self.steep = torch.zeros(n, dtype=torch.bool, device=device)       # fights where those who start tilted do so by up to STEEP_MOST
         self.steady = torch.zeros(n, 2, dtype=torch.bool, device=device)      # these always start whole and standing straight
         self.beaten = torch.zeros(n, 2, dtype=torch.bool, device=device)   # motors cut
@@ -562,7 +567,8 @@ class Sim:
         self.side = torch.where(m, 0.0, self.side)
         self.beaten = self.beaten & ~m
         self.sealed = self.sealed & ~mask
-        self.cut = torch.where(mask.view(n, 1, 1), 0.0, self.cut)
+        limb = torch.nn.functional.one_hot(torch.randint(2, 10, (n, 2), device=d), 10).float()     # an upper arm or thigh, and so all below it, or a forearm or shin
+        self.cut = torch.where(mask.view(n, 1, 1), limb * self.maimed[:, None, None], self.cut)
         self.down, self.still = torch.where(m, 0.0, self.down), torch.where(m, 0.0, self.still)
         self.going = torch.where(mask.view(n, 1, 1), 0.0, self.going)
 

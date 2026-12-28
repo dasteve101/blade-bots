@@ -268,7 +268,7 @@ class FightEnv:
                   # nothing for how it fights, only for how it ends and in what shape
                   - LOSS * lost.float()
                   + won.float() * (WIN + self.haste()[:, None])     # being slow costs only the winner, or losing fast would pay
-                  + won.float() * UNHURT * (1 - s.cut.sum(-1) / SPENT).clamp_min(0)
+                  + won.float() * UNHURT * (1 - (s.cut.sum(-1) - self.lost_parts) / SPENT).clamp_min(0)      # a limb it never had is no injury
                   - TIMEOUT * timeout.float()[:, None])
         if self.style:
             reward = reward + self.taste(X, V, W, dirn, kick, stabs)

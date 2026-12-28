@@ -313,13 +313,14 @@ low = t.x[:, 0, 2]
 check("past the edge of a small disc is thin air", low[:256].max() < 0 and low[256:].min() > 0.5, f"hips {low[:256].max():.2f} m against {low[256:].min():.2f} m on the full disc")
 
 # 12. what winning pays, and that only feet belong on the floor
-def prize(how, at=15.0, hurt=0.0):
+def prize(how, at=15.0, hurt=0.0, maimed=False):
     torch.manual_seed(5)
     e = FightEnv(64, dev, compile=False)
     e.sim.practice = e.sim.odd_start = 0.0
+    e.sim.maimed[:] = maimed
     e.reset(torch.ones(64, dtype=torch.bool, device=dev))
-    e.sim.cut[:] = 0
-    e.sim.cut[:, 0, 3:6] = hurt / 3                         # red's injuries, on three parts, none of them cut off
+    if not maimed: e.sim.cut[:] = 0
+    if hurt: e.sim.cut[:, 0, 3:6] = hurt / 3                         # red's injuries, on three parts, none of them cut off
     e.t[:] = at * 30 - 1
     if how == "edge":
         e.sim.x[:, NB:, 2] -= 3
@@ -341,6 +342,8 @@ check("every unhurt win pays the same, and every loss costs the same", edge[1:] 
 less = [(prize("cut", hurt=h)[0] - prize("none", hurt=h)[0] - cut[0] + none[0]).tolist() for h in (0.5, 1.0, 1.6, 2.4)]
 check("a winner gets more the less it is hurt, and the loser pays the same", max(abs(w + UNHURT * k) + abs(l) for (w, l), k in zip(less, (0.5 / SPENT, 1 / SPENT, 1.6 / SPENT, 1))) < 0.05,
       f"with injuries of 0.5, 1, 1.6 and 2.4 parts the winner gets {[round(w, 2) for w, _ in less]}")
+hop = (prize("cut", maimed=True)[0] - prize("none", maimed=True)[0]).tolist()
+check("a limb missing from the start is no injury", abs(hop[0] - WIN - UNHURT) < 0.3 and abs(hop[1] + LOSS) < 0.3, f"winner and loser with one limb less each: {[round(v, 2) for v in hop]}")
 f = Sim(64, dev, compile=False)
 f.practice = f.odd_start = 0.0
 f.reset(torch.ones(64, dtype=torch.bool, device=dev), 0.0)
@@ -500,6 +503,14 @@ check("turned starts face every way equally often, steady robots face the other"
       "shares by quarter turn away " + ", ".join(f"{v:.0%}" for v in quarters) + f"; steady median {turn[:, 0].median():.2f} rad")
 t.turned, t.tilted = 0.0, 1.0
 check("steady robots start straight, and all start whole", lean[:, 0].max() < 0.01 and t.cut.max() == 0, f"lean {lean[:, 0].max():.3f} rad")
+
+# in fights marked for it each has lost one limb, any one, whole or from the elbow or knee
+t.maimed[:256] = True
+t.reset(torch.ones(512, dtype=torch.bool, device=dev))
+lost, share = t.cut[:256], t.cut[:256].flatten(0, 1).mean(0)
+check("in marked fights both miss one limb, any one, and the others start whole", ((lost == 1).sum(-1) == 1).all() and (lost.sum(-1) == 1).all() and share[:2].max() == 0 and share[2:].min() > .07 and share[2:].max() < .19 and t.cut[256:].max() == 0
+      and (t.gone()[:256].sum(-1) == 1 + lost[..., 2::2].sum(-1)).all(), "shares " + ", ".join(f"{v:.0%}" for v in share[2:]))
+t.maimed[:] = False
 
 # 18. the scripted croucher stays low, on its feet and in place, and its blades keep moving fast enough to cut
 e = FightEnv(48, dev, compile=False, noise=0.9)

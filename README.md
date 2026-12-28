@@ -60,6 +60,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
   many fall and have to get up with an opponent about. The published site starts them upright and face to face. In training some also start lying down, and they can lie still for 10 seconds before they lose, so that they learn to
   get up. Until they could, nearly a third of fights were practice at just that,
   far apart, which began from a crouch and started lower as they managed it, each colour at its own pace. Now they learn it as they fight.
+- A few training fights, always between the newest red and blue, start with each robot missing one arm or leg.
 
 ## How it works
 

@@ -17,7 +17,7 @@ import torch
 from .env import GAMMA, DT, FightEnv, OBS_DIM, ACT_DIM, REASONS
 from .policy import KINDS, TOLD, Brains, Nudges, actor_params, stack_fighters, grow, grow_opt, has_ankles
 from .scripted import Croucher
-from .sim import CHUNK, DOWN_TRAIN, SMALL_SHARE, TICK, TILTED, TURNED
+from .sim import CHUNK, DOWN_TRAIN, MAIMED, SMALL_SHARE, TICK, TILTED, TURNED
 
 FIRST_FALL = 0.4     # lessons 1 and 2: this many seconds on the floor loses, so balance comes first
 
@@ -141,6 +141,7 @@ def main():
         env.poise = 0.12 if n == 1 else 0.0
         env.finish = n == 3
         env.sim.small = SMALL_SHARE if n == 3 else 0.0
+        env.sim.maimed[:int(MAIMED * a.envs)] = n == 3        # between the newest red and blue
         env.sim.tilted, env.sim.turned = (TILTED, TURNED) if n == 3 else (0.0, 0.0)
     set_lesson(lesson)
     env.sim.reach = torch.tensor(reach, device=dev)
