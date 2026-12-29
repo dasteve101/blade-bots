@@ -279,6 +279,7 @@ falling has not hurt getting up.
 
 | From | Change |
 |---|---|
+| 130,000 | Random movement halved again, from 0.16 to 0.08, the smallest the brain allows. |
 | 150,000 | Training ends. |
 
 ## History of each reward
