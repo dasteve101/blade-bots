@@ -254,6 +254,11 @@ export function buildRobot(scene, M, color) {
     return put(b, new THREE.Mesh(g, mat), x, y, (z0 + z1) / 2);
   };
 
+  // a round plate with the two small holes of a tsuba, and a raised rim
+  const round = new THREE.Shape().absarc(0, 0, M.guard[1] - 0.004, 0, 2 * Math.PI);
+  for (const s of [1, -1]) round.holes.push(new THREE.Path().absellipse(0, s * 0.027, 0.014, 0.007, 0, 2 * Math.PI));
+  const tsuba = new THREE.ExtrudeGeometry(round, { depth: 0.007, bevelEnabled: false, curveSegments: 20 }).translate(0, 0, -0.0035);
+  const rim = new THREE.TorusGeometry(M.guard[1] - 0.005, 0.0055, 8, 32), brass = new THREE.MeshStandardMaterial({ color: 0xc8963c, metalness: 1, roughness: 0.35 });
   // blade: a flattened spike fixed to the fist
   const dir = new THREE.Vector3(M.tip[0] - M.hand[0], 0, M.tip[2] - M.hand[2]), len = dir.length();
   dir.normalize();
@@ -262,7 +267,9 @@ export function buildRobot(scene, M, color) {
     bl.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), dir);
     put(b, bl, M.hand[0], y, M.hand[2]);
     const part = (g, mat, z) => { const m = new THREE.Mesh(g, mat); m.position.z = z; m.castShadow = true; bl.add(m); };
-    part(new THREE.BoxGeometry(0.09, 0.044, 0.03), guard, 0.07);
+    part(tsuba, guard, M.guard[0]);
+    part(rim, brass, M.guard[0]);
+    part(new THREE.BoxGeometry(0.056, 0.027, 0.02), brass, M.guard[0] + 0.014);       // the collar that holds the blade
     part(new THREE.BoxGeometry(0.035, 0.035, 0.2), grip, -0.02);
     const g = new THREE.BoxGeometry(0.052, 0.022, len - 0.08, 1, 1, 2), a = g.attributes.position;
     for (let i = 0; i < a.count; i++) if (a.getZ(i) > 0.1) { a.setX(i, 0.012); a.setY(i, 0); }

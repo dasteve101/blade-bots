@@ -103,6 +103,12 @@ export class Fight {
     this.ground = [0, 1].flatMap((r) => M.ground.map(([b, p, rad]) => ({ b: b + r * this.NB, p: off(b, p), rad })));
     this.caps = M.capsules.map(([b, p, q, rad, dmg]) => ({ b, p: off(b, p), q: off(b, q), rad, dmg }));
     for (const c of this.caps.slice(0, 2)) c.elbow = off(c.b, M.joints.find((J) => J.child === c.b).anchor);      // the blades swing about these
+    this.metal = [0, 1, ...M.guards];                       // blades and guards: they ring, and nothing cuts them
+    M.guards.forEach((i, k) => {                            // a round plate across its blade
+      const { p, q } = this.caps[k], d = sub(q, p);
+      this.caps[i].disc = M.guard[1];
+      this.caps[i].face = mul(d, 1 / Math.sqrt(dot(d, d)));
+    });
     this.free = M.joints.flatMap((J, j) => [0, 1, 2].filter((k) => J.hi[k] > J.lo[k]).map((k) => [j, k]));
     this.hub = M.ankle.shins.map((b, k) => off(b, M.ankle.at[k]));      // what the feet turn about, in their shins' frames
     this.moves = this.free.length + 4;                      // joint angles, then left roll, left pitch, right roll, right pitch
@@ -207,13 +213,13 @@ export class Fight {
 
   // The pairs of shapes that may touch in this tick: [gap, shape, shape, robot of the first, robot of the second]
   pickPairs(gone) {
-    const n = this.caps.length, all = [0, 1].map((r) => this.caps.map((c, i) => this.capWorld(i, r))), foes = [], own = [[], []];
+    const n = this.caps.length, all = [0, 1].map((r) => this.caps.map((c, i) => this.capWorld(i, r))), foes = [], own = [[], []], size = (i) => this.caps[i].rad + (this.caps[i].disc ?? 0);      // near enough for a guard here
     const at = (b, u) => add(this.v[b], cross(this.w[b], sub(u, this.x[b])));
     const look = (out, i, j, r, s) => {
       if (gone[r][this.caps[i].b] || gone[s][this.caps[j].b]) return;
       const [p, q] = segSeg(...all[r][i], ...all[s][j]), d = sub(p, q), dist = Math.sqrt(Math.max(1e-12, dot(d, d)));
       const closing = dot(sub(at(this.caps[j].b + s * this.NB, q), at(this.caps[i].b + r * this.NB, p)), d) / dist;      // closest within the tick, see sim.py
-      out.push([dist - this.M.tick * Math.max(0, closing) - this.caps[i].rad - this.caps[j].rad, i, j, r, s]);
+      out.push([dist - this.M.tick * Math.max(0, closing) - size(i) - size(j), i, j, r, s]);
     };
     for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) if (i > 1 || j > 1) look(foes, i, j, 0, 1);
     for (const r of [0, 1]) for (const [i, j] of this.M.own_pairs) look(own[r], i, j, r, r);
@@ -222,10 +228,27 @@ export class Fight {
     return [...blades, ...first(foes, this.M.kpairs), ...first(own[0], this.M.own), ...first(own[1], this.M.own)];
   }
 
+  // A guard is a round plate: what counts is the line on it from its middle toward the other shape. Here as if both shapes
+  // were such lines, how they are now and were at the start of the step.
+  plates(i, j, r, e, old, cur, q0) {
+    const line = (k, rob, [c], [p0, p1]) => {
+      const { b, disc, face } = this.caps[k], at = b + rob * this.NB;
+      if (!disc) return null;
+      const f = qrot(this.q[at], face), l = sub(p1, p0), s = clamp(dot(sub(c, p0), l) / Math.max(1e-8, dot(l, l)), 0, 1);
+      let to = sub(mad(p0, l, s), c);
+      to = mad(to, f, -dot(to, f));
+      to = mul(to, disc / Math.sqrt(Math.max(1e-12, dot(to, to))));
+      return [to, qrot(q0[at], qrot(qconj(this.q[at]), to))];
+    };
+    const now = [cur[r][i], cur[e][j]], was = [old[r][i], old[e][j]], lines = [line(i, r, now[0], now[1]), line(j, e, now[1], now[0])];
+    const out = ([p, q], l, k) => (l ? [p, add(q, l[k])] : [p, q]);
+    return [now.map((s, k) => out(s, lines[k], 0)), was.map((s, k) => out(s, lines[k], 1))];
+  }
+
   // Did shape i of robot r and shape j of robot e jump through each other or, for blades, are they still on the
   // wrong side? Then where they met, on each, and the direction back. See _substep in sim.py.
-  passed(i, j, r, e, old, cur) {
-    const steel = i < 2 && j < 2 && r !== e, k = i * 2 + j, [g0, s0, t0, c0] = crossing(old[r][i], old[e][j]), [g1, s1, t1, c1] = crossing(cur[r][i], cur[e][j]);
+  passed(i, j, r, e, [oldA, oldB], [curA, curB]) {
+    const steel = i < 2 && j < 2 && r !== e, k = i * 2 + j, [g0, s0, t0, c0] = crossing(oldA, oldB), [g1, s1, t1, c1] = crossing(curA, curB);
     let side = (steel && this.side[k]) || Math.sign(g0);
     const was = side * g0;
     if (dot(c0, c1) < 0) side = -side;
@@ -234,7 +257,7 @@ export class Fight {
     const through = now < 0 && sa > 0 && sa < 1 && sb > 0 && sb < 1;
     if (steel) this.side[k] = through ? side : Math.sign(g1);
     const at = ([p, q], s) => mad(p, sub(q, p), s);
-    return through && [at(cur[r][i], sa), at(cur[e][j], sb), mul(c1, -side)];
+    return through && [at(curA, sa), at(curB, sb), mul(c1, -side)];
   }
 
   substep(rot, pairs, gone, ev) {
@@ -259,8 +282,8 @@ export class Fight {
     for (const [, i, j, r, e] of pairs) {
       const foe = r !== e;
       if (gone[r][this.caps[i].b] || gone[e][this.caps[j].b]) { if (i < 2 && j < 2) this.side[i * 2 + j] = Math.sign(crossing(cur[0][i], cur[1][j])[0]); continue; }
-      const through = this.passed(i, j, r, e, old, cur);
-      let [pa, pb] = segSeg(...cur[r][i], ...cur[e][j]);
+      const [now, was] = this.plates(i, j, r, e, old, cur, q0), through = this.passed(i, j, r, e, was, now);
+      let [pa, pb] = segSeg(...now[0], ...now[1]);
       const A = this.caps[i], B = this.caps[j], a = A.b + r * this.NB, b = B.b + e * this.NB;
       const d = sub(pa, pb), dist = Math.sqrt(Math.max(1e-10, dot(d, d)));
       let depth = A.rad + B.rad - dist, nrm = mul(d, 1 / dist);
@@ -277,7 +300,7 @@ export class Fight {
       hits.push({ a, b, ra, rb, P: mad(mul(nrm, lam), td, -lt), whole: through || i < 2 || j < 2 });
       if (!foe) continue;                                   // a robot never cuts itself
       const ab = i < 2, bb = j < 2;
-      if (ab && bb) {
+      if (this.metal.includes(i) && this.metal.includes(j)) {
         if (speed > ev.clash) { ev.clash = speed; ev.clashPos = pa; }
       } else if (ab || bb) {
         // weight behind the blow: how fast the attacker's chest carries the blade along its path

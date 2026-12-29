@@ -38,11 +38,11 @@ def tables(sim):
     order = [j for c in S.COLORS for j in c]
     drive = [d.flatten() for d in sim.drive]
     joint = lambda k: torch.stack([c[k][0, i] for c in sim.colors for i in range(c[k].shape[1] // 2)])[torch.argsort(torch.tensor(order))]
-    for name, t in dict(MASS=S.MASS, INERTIA=S.INERTIA, CRAD=sim.crad, CDMG=sim.cdmg, ELBOW=sim.elbow[:2], TIP=sim.cb[0, :2], CDIR=sim.cdir[0, :2],
+    for name, t in dict(MASS=S.MASS, INERTIA=S.INERTIA, CRAD=sim.crad, CDMG=sim.cdmg, ELBOW=sim.elbow[:2], TIP=sim.cb[0, :2], CDIR=sim.cdir[0], DISC=sim.disc,
                         STAB_GAIN=sim.stab_gain, STAB_MOST=sim.stab_most, GLOC=sim.gloc[0, :sim.ng], GRAD=sim.grad[0, :sim.ng], ANKLE=sim.ankle,
                         ANKLE_LO=S.ANKLE_LO, ANKLE_HI=S.ANKLE_HI, JKP=drive[0], JKD=drive[1], JTAU=drive[2], JLO=sim.jlo, JHI=sim.jhi, JLA=joint("la"), JLB=joint("lb")).items():
         table(name, t)
-    for name, t in dict(CBODY=sim.cbody, ROB_A=sim.rob_a, ROB_B=sim.rob_b, KICKER=sim.kicker, KICKABLE=sim.kickable, SHIN=S.SHINS, GBODY=sim.gbody[:sim.ng],
+    for name, t in dict(CBODY=sim.cbody, ROB_A=sim.rob_a, ROB_B=sim.rob_b, KICKER=sim.kicker, KICKABLE=sim.kickable, METAL=sim.metal, SHIN=S.SHINS, GBODY=sim.gbody[:sim.ng],
                         STEEL=sim.steel[0, :sim.ng], JPAR=sim.jpar, JCH=sim.jch, ORDER=order).items():
         table(name, t, "int")
     return "\n".join(out) + "\n"

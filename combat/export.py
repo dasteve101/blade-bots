@@ -32,7 +32,7 @@ def model_json():
     s = S.Sim(1, "cpu", compile=False)
     joints = [dict(zip(("parent", "child", "anchor", "lo", "hi", "def", "kp", "kd", "tau"), j)) for j in S._J]
     return json.dumps(dict(
-        com=S.COM, mass=S.MASS, inertia=S.INERTIA, joints=joints, colors=S.COLORS, ground=S._GROUND, capsules=S._CAPS,
+        com=S.COM, mass=S.MASS, inertia=S.INERTIA, joints=joints, colors=S.COLORS, ground=S._GROUND, capsules=S._CAPS, guards=S.GUARDS, guard=[S.GUARD_AT, S.GUARD_R, S.GUARD_THICK],
         ankle=dict(at=S.ANKLE, shins=S.SHINS, lo=S.ANKLE_LO, hi=S.ANKLE_HI, kp=S.ANKLE_KP, kd=S.ANKLE_KD, tau=S.ANKLE_TAU, most=S.TURN_MOST), head=[0, 0, 1.68], hand=S.HAND, tip=S._blade_tip(1), foot_pitch=S.FOOT_PITCH,
         stand_x=s.stand_x.tolist(), stand_q=s.stand_q.tolist(),
         arena=S.ARENA_R, even=EVEN, tick=S.TICK, substeps=S.SUBSTEPS, h=S.H, chunk=S.CHUNK, grav=S.GRAV,

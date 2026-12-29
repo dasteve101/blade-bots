@@ -114,6 +114,10 @@ TURN_MOST = 12.0    # rad/s, the fastest a foot turns by itself
 HAND = [0, .24, .87]
 BLADE_LEN = 0.80
 BLADE_TILT = 0.6    # blade tips forward of the forearm axis
+# A round guard on each blade, like a samurai sword's tsuba: how far up the blade it sits, how far out it reaches, and half its
+# thickness. Real ones are mostly 7 to 8.5 cm across, the largest about 10. These are 10,
+# as the blades here are thicker than real ones and would leave less of a guard sticking out.
+GUARD_AT, GUARD_R, GUARD_THICK = 0.07, 0.05, 0.005
 
 # parent, child, anchor, lo(xyz), hi(xyz), default(xyz), kp, kd, max torque
 _J = [
@@ -141,6 +145,11 @@ def _foot(x, y, side, lift=0.0):
 def _blade_tip(side):
     return [HAND[0] + BLADE_LEN * math.sin(BLADE_TILT), side * HAND[1],
             HAND[2] - BLADE_LEN * math.cos(BLADE_TILT)]
+
+
+def _guard(side):
+    hand, tip = [HAND[0], side * HAND[1], HAND[2]], _blade_tip(side)
+    return [h + (t - h) * GUARD_AT / BLADE_LEN for h, t in zip(hand, tip)]
 
 
 # ground contact spheres: body, rest-pose point, radius
@@ -177,6 +186,8 @@ for side, bu, bf, bt, bs in ((1, 2, 3, 6, 7), (-1, 4, 5, 8, 9)):
               (bf, [0, side * .24, 1.16], [0, side * .24, .89], .05, 1.0),
               (bt, [0, side * .11, .90], [0, side * .11, .54], .08, 1.0),
               (bs, [0, side * .11, .50], [0, side * .11, .10], .06, 1.0)]
+GUARDS = [len(_CAPS), len(_CAPS) + 1]                # left and right: round plates about this point, across the blade
+_CAPS += [(b, _guard(side), _guard(side), GUARD_THICK, 0.) for side, b in ((1, 3), (-1, 5))]
 for side, bs in ((1, 7), (-1, 9)):                  # solid feet, heel to toe
     _CAPS.append((bs, _foot(-.05, 0, side, .05), _foot(.15, 0, side, .05), .05, 1.0))
 NC = len(_CAPS)
@@ -382,14 +393,20 @@ class Sim:
         self.cpart = L(CAP_PART)
         self.mass = T(MASS)
         self.cdir = self.cb - self.ca                       # capsule axes; a blade's runs from hand to point
-        self.cdir = self.cdir / self.cdir.norm(dim=-1, keepdim=True)
+        self.cdir = self.cdir / self.cdir.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+        self.cdir[:, GUARDS] = self.cdir[:, :2].clone()             # a guard's is the way it faces
+        self.disc = torch.zeros(NC, device=device)          # how far a plate reaches from its middle; 0 for all other shapes
+        self.disc[GUARDS] = GUARD_R
+        self.metal = torch.zeros(NC, dtype=torch.bool, device=device)         # blades and guards: they ring, and nothing cuts them
+        self.metal[[0, 1, *GUARDS]] = True
         core = self.cpart <= 1
         self.stab_gain = torch.where(core, STAB_CORE[0], STAB_LIMB[0])
+        self.stab_gain[GUARDS] = 0.0
         self.stab_most = torch.where(core, STAB_CORE[1], STAB_LIMB[1])
         self.stab_shove = torch.where(core, STAB_CORE[2], STAB_LIMB[2])
-        # what can kick (shins and feet), and what can be kicked (anything but those and blades)
+        # what can kick (shins and feet), and what can be kicked (anything but those, blades and guards)
         self.kicker = torch.tensor([b in (7, 9) for b in cb], device=device)
-        self.kickable = ~self.kicker & (torch.arange(NC, device=device) > 1)
+        self.kickable = ~self.kicker & ~self.metal
         self.loose = L(_LOOSE)
         self.steel = torch.zeros(1, 2, self.ng, 1, dtype=torch.bool, device=device)
         self.steel[:, :, _TIPS] = True
@@ -631,7 +648,8 @@ class Sim:
         p, r = p.flatten(1, 2), r.flatten(1, 2)
         at = lambda i, u: v[:, i] + cross(w[:, i], u - x[:, i])
         closing = dot(at(j, r) - at(i, p), p - r).view(n, NC, NC) / dist
-        dist = dist - TICK * closing.clamp_min(0) - self.crad[:, None] - self.crad[None]
+        size = self.crad + self.disc                        # near enough for a plate here
+        dist = dist - TICK * closing.clamp_min(0) - size[:, None] - size[None]
         dist = dist + 100 * (1 - capon[:, 0, :, None] * capon[:, 1, None])
         dist = dist + 1000 * self.both_blades
         blades = (self.blade_a * NC + self.blade_b).expand(n, 4)
@@ -642,7 +660,7 @@ class Sim:
             p, u = seg_seg(a[:, k], b[:, k], a[:, m], b[:, m])
             dist = (p - u).square().sum(-1).clamp_min(1e-12).sqrt()
             closing = dot(at(self.cbody[j] + o, u) - at(self.cbody[i] + o, p), p - u).squeeze(-1) / dist
-            dist = dist - TICK * closing.clamp_min(0) - self.crad[i] - self.crad[j] + 100 * (1 - capon[:, r, i] * capon[:, r, j])
+            dist = dist - TICK * closing.clamp_min(0) - size[i] - size[j] + 100 * (1 - capon[:, r, i] * capon[:, r, j])
             k = dist.topk(OWN, dim=1, largest=False).indices
             near.append(i[k] * NC + j[k])
         return torch.cat(near, 1)
@@ -672,6 +690,18 @@ class Sim:
         Xa, Xb, Qa, Qb = take(x, ba), take(x, bb), take(q, ba), take(q, bb)
         ends = lambda X, Q, i, rob: (X + qrot(Q, take(ca2, i + NC * rob)), X + qrot(Q, take(cb2, i + NC * rob)))
         A0, A1, B0, B1 = *ends(Xa, Qa, ia, self.rob_a), *ends(Xb, Qb, ib, self.rob_b)
+        x0a, x0b, q0a, q0b = take(x0, ba), take(x0, bb), take(q0, ba), take(q0, bb)
+        old = [*ends(x0a, q0a, ia, self.rob_a), *ends(x0b, q0b, ib, self.rob_b)]
+
+        def plate(C, Q, i, P0, P1):
+            """A guard is a round plate: what counts is the line on it from its middle C toward the other shape, P0 to P1."""
+            face, along = qrot(Q, loc(self.cdir, i)), P1 - P0
+            to = P0 + along * (dot(C - P0, along) / dot(along, along).clamp_min(1e-8)).clamp(0, 1) - C
+            to = to - face * dot(to, face)
+            return to * (self.disc[i].unsqueeze(-1) / dot(to, to).clamp_min(1e-12).sqrt())
+        da, db = plate(A0, Qa, ia, B0, B1), plate(B0, Qb, ib, A0, A1)
+        A1, B1 = A1 + da, B1 + db
+        old[1], old[3] = old[1] + qrot(q0a, qrot(qconj(Qa), da)), old[3] + qrot(q0b, qrot(qconj(Qb), db))
         pa, pb = seg_seg(A0, A1, B0, B1)
         d = pa - pb
         dist = d.square().sum(-1, keepdim=True).clamp_min(1e-10).sqrt()
@@ -680,7 +710,7 @@ class Sim:
         depth = thick - dist
         # Pairs that jumped through each other in this step, and blades still on the wrong side of
         # each other: put the contact where they met, facing back the way they came.
-        g0, s0, t0, c0 = crossing(*ends(take(x0, ba), take(q0, ba), ia, self.rob_a), *ends(take(x0, bb), take(q0, bb), ib, self.rob_b))
+        g0, s0, t0, c0 = crossing(*old)
         g1, s1, t1, c1 = crossing(A0, A1, B0, B1)
         side = torch.cat((torch.where(side == 0, g0[:, :4].sign(), side), g0[:, 4:].sign()), 1)
         was = side * g0
@@ -751,7 +781,7 @@ class Sim:
         bestc = torch.where(s > best, victim, bestc)
         bests = torch.where(s > best, torch.gather((stab > slash).float(), 1, k), bests)
         best = torch.maximum(best, s)
-        cs, ck = torch.where(h & a_blade & b_blade, speed, 0.0).max(-1, keepdim=True)
+        cs, ck = torch.where(h & self.metal[ia] & self.metal[ib], speed, 0.0).max(-1, keepdim=True)
         clashp = torch.where(cs > clash, take(pa, ck).squeeze(1), clashp)
         clash = torch.maximum(clash, cs)
 

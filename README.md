@@ -50,6 +50,7 @@ On a phone, drag to move around the fight on a dome and pinch to zoom.
 - You lose when you are beheaded, cut in half, left with no arms, off the edge,
   or lying still for 4 seconds with more than your feet on the floor. Any real movement starts that count again, so a robot
   that wriggles has to be finished off. Crouching is fine. A foot on its edge grips worse than a flat one.
+  Each blade has a round guard like a samurai sword's, 10 cm across, that stops a blade sliding down it before it reaches the hand.
   Blades meet the floor as well, and driving one into it pushes the robot back. A fight lasts a minute at most, and in training a win
   pays the same for the first 15 seconds and then steadily less, and up to half as much again the less the winner was hurt, down to nothing extra at two whole parts cut off. Otherwise every win pays the same and every loss costs the same, however it came about, and nothing they do in a fight earns anything in itself.
   The energy their motors use costs a little. Falling and lying on the floor cost nothing in themselves.

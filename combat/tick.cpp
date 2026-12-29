@@ -70,6 +70,10 @@ FN void crossing(V a0, V a1, V b0, V b1, float &g, float &s, float &t, V &c) {  
   float cc = hi_(dot(c, c), 1e-8f), l = sqrtf(cc);
   g = dot(r, c) / l; s = dot(cross(r, b), c) / cc; t = dot(cross(r, a), c) / cc; c = c * (1 / l);
 }
+FN V plate(V c, V face, float reach, V p, V q) {                   // the line on a round plate toward another shape, see _substep in sim.py
+  V l = q - p, to = p + l * clip(dot(c - p, l) / hi_(dot(l, l), 1e-8f), 0, 1) - c; to = to - face * dot(to, face);
+  return to * (reach / sqrtf(hi_(dot(to, to), 1e-12f)));
+}
 FN V turned(V p, V hub, float roll, float pitch) {                 // a point of a foot once it has turned, in its shin's frame
   V l = p - hub; float cr = cosf(roll), sr = sinf(roll), cp = cosf(pitch), sp = sinf(pitch), y = cr * l.y - sr * l.z, z = sr * l.y + cr * l.z;
   return V{cp * l.x + sp * z, y, cp * z - sp * l.x} + hub;
@@ -119,6 +123,12 @@ FN void fight(const Args &A, int n) {
       V ai = vec(ca + (ra_ * NC + i) * 3), aj = vec(cb + (ra_ * NC + i) * 3), bi = vec(ca + (rb_ * NC + j) * 3), bj = vec(cb + (rb_ * NC + j) * 3);
       V A0 = x[a] + rot(q[a], ai), A1 = x[a] + rot(q[a], aj), B0 = x[b] + rot(q[b], bi), B1 = x[b] + rot(q[b], bj), pa, pb, c0, c1;
       float g0, s0, t0, g1, s1, t1;
+      if (DISC[i] > 0 || DISC[j] > 0) {                            // a guard
+        V da{0, 0, 0}, db{0, 0, 0};
+        if (DISC[i] > 0) da = plate(A0, rot(q[a], vec(CDIR + 3 * i)), DISC[i], B0, B1);
+        if (DISC[j] > 0) db = plate(B0, rot(q[b], vec(CDIR + 3 * j)), DISC[j], A0, A1);
+        A1 = A1 + da; B1 = B1 + db; aj = aj + rot(conj(q[a]), da); bj = bj + rot(conj(q[b]), db);
+      }
       crossing(x0[a] + rot(q0[a], ai), x0[a] + rot(q0[a], aj), x0[b] + rot(q0[b], bi), x0[b] + rot(q0[b], bj), g0, s0, t0, c0);
       crossing(A0, A1, B0, B1, g1, s1, t1, c1);
       float sd = blades && side[k] != 0 ? side[k] : sgn(g0), was = sd * g0;
@@ -142,7 +152,7 @@ FN void fight(const Args &A, int n) {
       if (!foe) continue;                                          // a robot neither cuts nor kicks itself
       if (KICKER[i] && KICKABLE[j]) kick[0] = hi_(kick[0], -dot(va, nrm));
       if (KICKER[j] && KICKABLE[i]) kick[1] = hi_(kick[1], dot(vb, nrm));
-      if (ab && bb) { if (speed > clash) { clash = speed; clashp = pa; } continue; }
+      if (METAL[i] && METAL[j]) { if (speed > clash) { clash = speed; clashp = pa; } continue; }
       if (!ab && !bb) continue;
       int bl = ab ? i : j, vic = ab ? j : i, chest = ab ? 1 : NB + 1, body = ab ? a : b, slot = ab ? i : 2 + j; V at = ab ? pa : pb; float way = ab ? 1.f : -1.f;
       float carried = dot(v[chest] + cross(w[chest], at - x0[chest]), rel) * way / speed, weight = lo_(WEIGHT0 + WEIGHT1 * hi_(carried, 0), WEIGHT2);
