@@ -269,11 +269,16 @@ Against each other, red 100,000 beat blue 90,000 86% of the time, and blue 100,0
 from before guards; giving its fighters guards takes them to about 1.9 blocks a fight without any training. Dropping the cost of
 falling has not hurt getting up.
 
+### After 110,000
+
+| From | Change |
+|---|---|
+| 112,193 | Random movement in training halved in one step (the cap on each nudge went from 0.32 to 0.16 of a joint's travel). It was planned for 120,000 and brought forward because the fighting style had stopped changing much. The learning rate roughly halved within 20 generations. |
+
 ### Planned
 
 | From | Change |
 |---|---|
-| 120,000 | Less and less random movement in training, to polish what they know. |
 | 150,000 | Training ends. |
 
 ## History of each reward
