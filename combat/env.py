@@ -28,16 +28,8 @@ EVEN, SLOW = 15.0, 5.0                                      # s: a win pays in f
 # How much a reward keeps of its worth for every decision (30 a second) it lies ahead. All of it: fights are short and
 # always end, so a win counts the same however far off it is.
 GAMMA = 1.0
-# Each decision with more than the feet on the floor costs FLOOR[0], and FLOOR[1] more for every part that
-# touches, so that each one lifted pays at once. Lying there for a whole fight (1,800 decisions)
-# must still cost less than losing, or a fallen robot would rather give up.
-FLOOR = (.0005, .0002)
-# Falling costs up to this much at once, the lower the body the more, and rising pays it back bit by bit: all of it once
-# only the feet touch, however low the crouch. What is paid is only ever the change, so nothing is earned by falling and
-# rising over and over, or by thrashing about, and a robot that loses on the floor never gets it back.
-LOW = 3.0
-EASE = 0.5         # share of both that a robot pays that started the fight without a leg, as it can hardly help falling. One lost in
-                   # the fight changes nothing, or losing it on the floor would pay
+# Falling and lying on the floor cost nothing in themselves. They did until about generation 91,000, to teach the fighters to
+# get up, which by then they did 99 times in 100. Only a winner is still paid to stand, for a moment after the fight.
 # Blocks are counted for the log only: a blade that was coming at the body fast enough to cut is met by a blade, and does
 # not cut within HELD ticks after all. BLOCKS a fight at most, from when they were paid for, to compare with those days.
 BLOCKS, HELD = 4, 20
@@ -59,14 +51,12 @@ class FightEnv:
         self.worst = torch.zeros(n, 2, device=device)       # highest the count got since each was last properly up
         self.after = torch.zeros(n, device=device)          # steps since the fight was decided
         self.lost_parts = torch.zeros(n, 2, device=device)
-        self.ease = torch.ones(n, 2, device=device)         # share of the cost of falling and lying that each pays
         fast = (lambda f: torch.compile(f, dynamic=False)) if compile else lambda f: f
         self._obs, self._open, self._count = fast(self._observe), fast(self._aim), fast(self._add)
         self._close, self._again = fast(self._settle), fast(self._restart)
         self.sim.reset(torch.ones(n, dtype=torch.bool, device=device), noise)
         self.ground = torch.zeros(n, 2, device=device)      # metres each has closed so far
         self.met = self.gap() < STRIKE + 0.5                # already within striking distance, or started there
-        self.stood = self.footing(self.sim.touching())      # as it was a decision ago
         self.held = torch.zeros(n, 2, 2, device=device)     # ticks left in which each blade, once blocked, must not cut
         self.blocks = torch.zeros(n, 2, device=device)      # made by each so far
 
@@ -77,11 +67,6 @@ class FightEnv:
     def height(self):
         """0 flat on the floor .. 1 standing."""
         return ((self.sim.head()[..., 2] - 0.15) / 1.45).clamp(0, 1)
-
-    def footing(self, touching):
-        """(n,2): LOW with only the feet on the floor, down to 0 lying flat on it, or half way for one that started without a leg."""
-        hips = ((self.sim.robots()[0][:, :, 0, 2] - 0.15) / 0.8).clamp(0, 1)
-        return LOW * (1 - self.ease * torch.where(touching == 0, 0.0, 1 - (self.height() + hips) / 2))
 
     def coming(self):
         """(n, attacker, blade): is its tip near the other's trunk, and closing in fast enough to cut?"""
@@ -236,10 +221,7 @@ class FightEnv:
         dist = to.square().sum(-1).clamp_min(1e-6).sqrt()
         dirn = to / dist[..., None]
         close = (V[:, :, 0] * dirn).sum(-1)
-        touching = s.touching()
-        floor = (touching > 0).float()
-        stood = self.footing(touching)
-        rise, self.stood = stood - self.stood, stood
+        floor = (s.touching() > 0).float()
 
         winner = after[:, None] & ~s.beaten
         fell = winner & (X[:, :, 0, 2] < -0.6)               # over the edge; a stumble can be saved
@@ -263,10 +245,8 @@ class FightEnv:
         arrive = (dist[:, 0] < STRIKE) & ~self.met & fresh
         self.met = self.met | arrive
         pace = self.ground / (self.t * DT).clamp_min(0.2)[:, None]
-        # no pay for how it stands or where it looks, so that it can try any position
+        # no pay for how it stands, lies or where it looks, so that it can try any position
         reward = (self.poise * tall * up.clamp(0, 1)          # first lesson only
-                  - self.ease * (FLOOR[0] * floor + FLOOR[1] * touching)    # only feet belong on the floor
-                  + rise
                   - EFFORT * joules
                   # nothing for how it fights, only for how it ends and in what shape
                   - LOSS * lost.float()
@@ -322,7 +302,5 @@ class FightEnv:
         self.held = torch.where(mask[:, None, None], 0.0, self.held)
         self.blocks = torch.where(mask[:, None], 0.0, self.blocks)
         m = mask[:, None]
-        self.ease = torch.where(m, torch.where(self.sim.cut[..., 6:].amax(-1) >= 1, EASE, 1.0), self.ease)
-        self.stood = torch.where(m, self.footing(self.sim.touching()), self.stood)
         # parts already missing at the start do not count as cut off in this fight
         self.lost_parts = torch.where(m, (self.sim.cut >= 1).float().sum(-1), self.lost_parts)

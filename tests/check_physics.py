@@ -158,9 +158,8 @@ for i in range(480):
 check("lying still is counted, wriggling starts the count again", lay.median() > 1 and most[:, 0].median() < 1 and most[:, 1].median() > 2,
       f"limp for 5.5 s: {lay.median():.1f} s; then thrashing {most[:, 0].median():.1f} s at most, still limp {most[:, 1].median():.1f} s")
 t.reset(all_, noise=0.0)
-flat = down.quantile(0.9).item()
-check("the floor costs more the more of a robot lies on it, but never as much as losing", t.touching().max() == 0 and 2 <= down.median() <= 8 and (E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT < E.LOSS,
-      f"standing 0 parts touch, lying limp {down.median():.0f}, nine in ten at most {flat:.0f}: {(E.FLOOR[0] + E.FLOOR[1] * flat) * 60 / E.DT:.1f} over a whole fight against {E.LOSS:.0f}")
+check("a standing robot has only its feet on the floor, a limp one several parts", t.touching().max() == 0 and 2 <= down.median() <= 8,
+      f"lying limp {down.median():.0f} parts touch")
 e = E.FightEnv(64, dev, compile=False)
 e.sim.practice = e.sim.odd_start = e.sim.tilted = 0.0
 e.reset(all_)
@@ -171,19 +170,7 @@ for x, q in (up, (flat_x, flat_q), up, (flat_x, flat_q), up):        # stand, li
     e.t[:] = 0
     paid.append(e.step(torch.zeros(64, 2, ACT * 2, device=dev))[0])
 paid = torch.stack(paid)
-check("falling costs up to 3, rising pays it back, and doing it over and over earns nothing", -3.1 < paid[1].min() and paid[1].median() < -2 and (paid[1] + paid[2]).abs().max() < 0.1 and paid.sum(0).max() < 0.05,
-      f"lying down {paid[1].median():.2f}, standing up {paid[2].median():+.2f}, twice over {paid.sum(0).mean():+.3f}")
-e.sim.maimed[:] = True
-e.reset(all_)
-legless, paid = e.sim.cut[..., 6:].amax(-1) >= 1, []
-for x, q in (up, (flat_x, flat_q), (flat_x, flat_q), up):            # stand, lie, stay down, stand
-    e.sim.x, e.sim.q, e.sim.v, e.sim.w = x.clone(), q.clone(), 0 * e.sim.v, 0 * e.sim.w
-    e.t[:] = 0
-    paid.append(e.step(torch.zeros(64, 2, ACT * 2, device=dev))[0])
-_, fell, _, rose = ((p[legless].median() / p[~legless].median()).item() for p in paid)
-check("a robot that starts without a leg pays half as much for falling, and gets half back", 0.4 < fell < 0.6 and 0.4 < rose < 0.6 and sum(paid).max() < 0.05,
-      f"{fell:.2f} and {rose:.2f} of what one without an arm does")
-e.sim.maimed[:] = False
+check("falling, lying and rising neither cost nor pay anything", paid.abs().max() < 0.02, f"at most {paid.abs().max():.4f} for any of them")
 e.reset(all_)
 hand, tip = e.sim.blades()
 def met(coming=True, cuts=False, speed=5.0):                       # red's left blade comes in and meets a blade, or cuts
@@ -323,7 +310,7 @@ for i in range(40):
 low = t.x[:, 0, 2]
 check("past the edge of a small disc is thin air", low[:256].max() < 0 and low[256:].min() > 0.5, f"hips {low[:256].max():.2f} m against {low[256:].min():.2f} m on the full disc")
 
-# 12. what winning pays, and that only feet belong on the floor
+# 12. what winning pays, and which parts count as on the floor
 def prize(how, at=15.0, hurt=0.0, maimed=False):
     torch.manual_seed(5)
     e = FightEnv(64, dev, compile=False)
