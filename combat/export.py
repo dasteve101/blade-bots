@@ -25,6 +25,7 @@ from .train import milestone
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNS = ROOT / "runs"
+BEST = 130_000      # the published site starts with these fighters: the strongest, as the next two generations got worse
 
 
 @functools.cache
@@ -97,6 +98,8 @@ def main():
     # the fighters still in training stay home, and so does what was measured after the newest one here
     newest = int(c[-1].split("_")[1])
     r[a.run].update(ckpts=c, latest=False, metrics=[m for m in r[a.run]["metrics"] if m["iter"] <= newest])
+    if f"ckpt_{BEST:06d}" in c:
+        r[a.run]["best"] = f"ckpt_{BEST:06d}"
     dist = ROOT / "dist"
     shutil.copytree(ROOT / "web", dist, dirs_exist_ok=True)
     out = dist / "data" / "brains" / a.run

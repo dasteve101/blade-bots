@@ -63,11 +63,12 @@ export class Hud {
     const { g, c } = this, W = c.width, H = c.height, bh = 44, y = H - bh - s.lift;
     g.clearRect(0, 0, W, H);
     if (s.show) {
-      const side = Math.floor(W * 0.38);
+      const most = Math.max(...[...s.red, ...s.blue].map((l) => this.width(l))), tight = W * 0.38 < 46 + most;       // on a phone, six-digit generations need more room
+      const side = tight ? Math.min(41 + most, Math.floor((W - 40) / 2)) : Math.floor(W * 0.38), at = tight ? 4 : 6, tx = tight ? 37 : 42;
       this.panel(0, y, side, bh); this.panel(side, y, W - 2 * side, bh); this.panel(W - side, y, side, bh);
-      this.doll(6, y + 4, s.cuts[0], [216, 48, 32]); this.doll(W - 34, y + 4, s.cuts[1], [72, 108, 232]);
-      s.red.forEach((l, i) => this.text(l, 42, y + 11 + i * 14, i ? "#d8c8b0" : "#ff8068"));
-      s.blue.forEach((l, i) => this.text(l, W - 43 - this.width(l), y + 11 + i * 14, i ? "#d8c8b0" : "#90b0ff"));
+      this.doll(at, y + 4, s.cuts[0], [216, 48, 32]); this.doll(W - 28 - at, y + 4, s.cuts[1], [72, 108, 232]);
+      s.red.forEach((l, i) => this.text(l, tx, y + 11 + i * 14, i ? "#d8c8b0" : "#ff8068"));
+      s.blue.forEach((l, i) => this.text(l, W - 1 - tx - this.width(l), y + 11 + i * 14, i ? "#d8c8b0" : "#90b0ff"));
       const t = s.time.toFixed(0);
       this.text(t, (W - this.width(t, 2)) / 2, y + 9, "#e8a030", 2);
       const tag = s.paused ? "PAUSED" : s.speed < 0.2 ? "SLOWER" : s.speed < 1 ? "SLOW" : "";
