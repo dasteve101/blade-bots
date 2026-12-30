@@ -275,13 +275,17 @@ falling has not hurt getting up.
 |---|---|
 | 112,193 | Random movement in training halved in one step (the cap on each nudge went from 0.32 to 0.16 of a joint's travel). It was planned for 120,000 and brought forward because the fighting style had stopped changing much. The learning rate roughly halved within 20 generations. |
 | 121,167 | No more training fights that start with a limb missing. They were there because robots gave up without one, and they no longer do. |
+| 130,001 | Random movement halved again, from 0.16 to 0.08, the smallest the brain allows. |
+| 141,561 | Training stopped, on 31 December 2026. The last kept generation is 140,000. |
 
-### Planned
+**What happened next:** 120,000 and 130,000 were a little better each time, and 130,000 is the strongest generation: 3.6 blocks a
+fight, and red and blue at their closest (55 / 44%). After 130,000 both got worse. Red 140,000 won only 31% against blue 130,000, and
+blue 140,000 25% against red 130,000. At 140,000 get-ups were down from 99% to about 93%, and 9% of fights were lost by staying down.
+The likely reason is that such small random movements hardly affect who wins, so the robots learned mostly from luck.
+Rounding in half precision was checked, and is too small to be the main cause.
 
-| From | Change |
-|---|---|
-| 130,000 | Random movement halved again, from 0.16 to 0.08, the smallest the brain allows. |
-| 150,000 | Training ends. |
+Fights with one leg each ran out of time 24% of the time at 120,000, 55% at 130,000 and 62% at 140,000. That began after the
+training fights with a missing limb ended.
 
 ## History of each reward
 
