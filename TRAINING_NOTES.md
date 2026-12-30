@@ -274,6 +274,7 @@ falling has not hurt getting up.
 | From | Change |
 |---|---|
 | 112,193 | Random movement in training halved in one step (the cap on each nudge went from 0.32 to 0.16 of a joint's travel). It was planned for 120,000 and brought forward because the fighting style had stopped changing much. The learning rate roughly halved within 20 generations. |
+| 121,167 | No more training fights that start with a limb missing. They were there because robots gave up without one, and they no longer do. |
 
 ### Planned
 

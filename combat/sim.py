@@ -88,8 +88,8 @@ STEEP_MOST = math.radians(90)    # the same in fights marked steep: training's b
 PRACTICE = 0.0      # share of training fights where both do, far apart, to practise getting up: 0.30 until they had learned to, by generation 40,000
 # Share of the fights that run at once in training where both always start without one limb, any one each, gone at the
 # shoulder, elbow, hip or knee. A fixed set, not a chance for each fight: at first those without a leg last ten times as long as
-# others, and would fill up the training.
-MAIMED = 0.05
+# others, and would fill up the training. 0.05 from generation 73,966 to 121,167, until they no longer gave up without it.
+MAIMED = 0.0
 ODD_SHOW = 0.0      # the same chance in the browser
 BEATEN = 0.02       # and in a robot that has lost
 
