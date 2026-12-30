@@ -394,12 +394,14 @@ function moveCamera(dt) {
 }
 
 // ---- menu ------------------------------------------------------------------------------
-let runs = {};
+let runs = {}, fresh = true;                               // fresh: nobody has picked fighters yet
 async function loadState() {
   const s = await (await fetch("data/state.json")).json();
   runs = s.runs;
   const list = Object.keys(runs);
   if (!pick.run || !runs[pick.run]) pick.run = runs[s.default] ? s.default : list[0] ?? s.default;
+  if (fresh) pick.red = pick.blue = runs[pick.run]?.best ?? "latest";      // the published copy may start with its strongest, not its newest
+  fresh = false;
   fill($("run"), list.map((r) => [r, r]), pick.run);
   const c = (runs[pick.run]?.ckpts ?? []).slice().reverse().map((n) => [n, "Generation " + Number(n.slice(5))]);
   $("startRow").hidden = $("ringRow").hidden = runs[pick.run]?.latest === false;       // only for watching training at home
@@ -413,7 +415,7 @@ function fill(sel, opts, value) {
   if (!same && (document.activeElement !== sel || !opts.some(([v]) => v === sel.value))) sel.replaceChildren(...opts.map(([v, t]) => new Option(t, v)));
   if (sel.value !== value) sel.value = value;
 }
-$("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; $("run").blur(); score.red = score.blue = 0; newFight(); };
+$("run").onchange = () => { pick.run = $("run").value; pick.red = pick.blue = "latest"; fresh = true; $("run").blur(); score.red = score.blue = 0; newFight(); };
 for (const k of ["red", "blue"]) $(k).onchange = () => { pick[k] = $(k).value; $(k).blur(); score.red = score.blue = 0; newFight(); };
 $("start").onchange = () => { pick.start = $("start").value; $("start").blur(); score.red = score.blue = 0; newFight(); };
 const across = () => ($("ringSize").textContent = `${(2 * $("ring").value).toFixed(1)} m across`);
